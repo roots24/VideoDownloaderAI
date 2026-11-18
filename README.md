@@ -1,0 +1,112 @@
+# VideoDownloaderAI v1.10.0
+
+Programma desktop autonomo per Windows che scarica video e playlist con **yt-dlp**: coda con parallelismo, annullamento cooperativo, profili tipizzati, cookie dal browser e diagnosi degli errori in italiano. Nato come «Multi-Video Downloader» dentro Ultimate Video Translator AI, è oggi un **progetto indipendente**: non condivide codice né file di dati con altre app.
+
+## 🚀 Installazione e avvio
+
+```bash
+pip install -r requirements.txt
+python -m video_downloader [--url URL] [--folder CARTELLA] [--start]
+```
+
+La finestra si crea sotto una root Tk nascosta: chiudendola termina il processo. Con `--url` il video è precaricato in coda; con `--start` parte da solo.
+
+## 🗂 Struttura del progetto
+
+| File / cartella | Descrizione |
+|---|---|
+| `video_downloader/app.py` | Interfaccia: coda, righe job, annullamento, interruttore DNS, diagnosi motore; `run_standalone()` è l'entry point |
+| `video_downloader/config.py` | Configurazione autonoma: tema ctk, timeout socket, FFmpeg, preferenze utente, costanti del motore |
+| `video_downloader/download/` | Core indipendente dalla GUI (`service`, `engine`, `profiles`, `errors`, `events`, `urls`) |
+| `video_downloader/google_dns.py` | Risolutore DNS RFC-1035 (8.8.8.8/8.8.4.4), patch `getaddrinfo` refcounted, cache TTL, fallback di sistema |
+| `bump_version.py` | Incremento di versione nel config e nel titolo del README |
+
+## 🧠 Architettura
+
+Tre livelli con dipendenze rivolte verso l'interno: l'interfaccia conosce il core, il core non conosce l'interfaccia (né Tk).
+
+```
+GUI  →  service.DownloadService  →  engine.YtdlpBackend  →  yt-dlp
+             │
+             ├─ events.JobListener (progresso, stato, esito)
+             ├─ profiles.Profile   (opzioni yt-dlp per profilo)
+             └─ errors.DownloadError (tipo, messaggio, rimedio)
+```
+
+| Modulo | Contenuto |
+|---|---|
+| `service.py` | `Job`, `DownloadService`: thread pool con `max_parallel`, coda, annullamento cooperativo via `threading.Event`, riprovazioni con backoff solo sugli errori transitori, guardia sui duplicati, `from_config()`, `set_dns_scope_factory()`, `wait()` |
+| `engine.py` | Unico punto che importa yt-dlp: `EngineSettings`, `detect_js_runtimes()`, `YtdlpBackend`, hook di progresso/annullamento e naming dell'output, `diagnose()` |
+| `profiles.py` | `Profile` (dataclass immutabile), `PROFILES`, `categories()`, `labels()`, `get()`, `default_for()` — le etichette sono API pubblica salvata negli schemi, non vanno rinominate |
+| `errors.py` | `DownloadError` con `code`, messaggio e rimedio in italiano; `classify()` è l'unico classificatore del testo di yt-dlp |
+| `events.py` | `JobListener`, `JobState`, `ProgressSnapshot`, `ThrottledNotifier` (~7 aggiornamenti al secondo) |
+| `urls.py` | Validazione URL: schema `http`/`https` esplicito e host obbligatorio |
+
+### Requisiti anti-bot di YouTube
+
+| Elemento | Perché |
+|---|---|
+| Runtime JavaScript (`js_runtimes`) | yt-dlp deve eseguire il JS del player per `nsig` e il Proof-of-Origin token; senza runtime i chunk rispondono 403 |
+| `yt-dlp-ejs` | Fornisce gli script della challenge; se assenti e `YOUTUBE_ALLOW_REMOTE_EJS` è attivo, il motore li scarica da GitHub al primo download |
+| `cookiesfrombrowser` (tupla) | La forma stringa da riga di comando viene ignorata in silenzio dall'API Python |
+| Varianti cookie | Catena dichiarativa con/senza cookie: se il browser nega la lettura (Chrome su Windows usa App-Bound Encryption, yt-dlp#7271) il job riprova senza cookie invece di fallire |
+| DNS Google | Spento di default: token e URL `googlevideo` sono legati alla sessione/IP dell'estrazione e un resolver diverso può provocare il 403 che voleva evitare |
+
+### Profili disponibili
+
+| Categoria | Etichette |
+|---|---|
+| Compatibilità (H.264) | Android (MP4 H.264 - Compatibile), Apple/iOS (MP4 H.264 - Compatibile) |
+| Alta Efficienza (HEVC) | Android High-Eff (H.265 / HEVC), iOS High-Eff (H.265 / HEVC) |
+| Risoluzione | Qualità Massima (Originale 4K/8K), Professionale (MKV - Best Quality), 2K Alta Qualità (1440p MP4), Full HD (1080p MP4), HD (720p MP4), SD (480p MP4) |
+| Audio | MP3 320 kbps, MP3 192 kbps |
+| Legacy / Altri | AVI, MP4 universale |
+
+## ⚙️ Costanti (`video_downloader/config.py`)
+
+| Costante | Default | Effetto |
+|---|---|---|
+| `APP_VERSION` | `"1.10.0"` | Unica fonte della versione (titolo della finestra, README) |
+| `DOWNLOADER_MAX_PARALLEL` | `3` | Download simultanei |
+| `DOWNLOADER_RETRIES` | `10` | Retry di yt-dlp sul singolo chunk |
+| `DOWNLOADER_RETRY_ATTEMPTS` | `3` | Riprovazioni dell'intero job (solo errori transitori) |
+| `YOUTUBE_JS_RUNTIME` | `'auto'` | `auto`, un nome (`deno`, `node`, `bun`, `quickjs`) o `none` |
+| `YOUTUBE_JS_RUNTIME_PATH` | `''` | Percorso del runtime: eseguibile o cartella |
+| `YOUTUBE_ALLOW_REMOTE_EJS` | `True` | Consente il download dei componenti EJS mancanti |
+| `DOWNLOAD_ARCHIVE_FILE` | `None` | Archivio yt-dlp per saltare i video già scaricati |
+| `DOWNLOAD_NO_CHECK_CERTIFICATE` | `False` | Disattiva la verifica TLS (solo reti con SSL-inspection) |
+| `DOWNLOAD_GOOGLE_DNS_ENABLED` | `False` | DNS Google durante i download; la GUI lo sovrascrive con la preferenza salvata |
+| `DOWNLOAD_GOOGLE_DNS_SERVERS` | `('8.8.8.8', '8.8.4.4')` | Resolver dello scope |
+| `DOWNLOAD_GOOGLE_DNS_TIMEOUT` | `3.0` s | Attesa per singolo server |
+| `DOWNLOAD_GOOGLE_DNS_CACHE_TTL` | `300` s | TTL massimo della cache risoluzioni |
+
+## 🗃 File locali generati
+
+| File / cartella | Descrizione |
+|---|---|
+| `ffmpeg_persistent/` | FFmpeg scaricato automaticamente (build win64); persiste tra gli aggiornamenti del programma |
+| `ffmpeg_settings.txt` | Percorso FFmpeg scelto dall'utente; accanto all'eseguibile nella build, nella working directory in sviluppo |
+| `user_settings.json` | Preferenze della GUI (oggi l'interruttore DNS Google); scrittura atomica `.tmp` + `os.replace` |
+
+## 🧪 Test
+
+```bash
+python -m pytest tests/ -q
+```
+
+Suite headless (nessuna finestra, nessuna rete reale, yt-dlp simulato): **137 test** su core (profili, opzioni, cookie, naming, classificazione errori), servizio (coda, parallelismo, annullamento, retry), DNS Google (pacchetti sintetici, cache TTL, refcount, scope) e collante GUI/core.
+
+## 📦 Compilazione (.exe)
+
+Build **onedir**: l'eseguibile resta piccolo e FFmpeg vive in una cartella accanto, sostituibile a mano.
+
+```bash
+pip install pyinstaller
+python -m PyInstaller build.spec   # dist/VideoDownloaderAI/VideoDownloaderAI.exe
+```
+
+La specifica raccoglie il pacchetto, i file dati di `yt-dlp-ejs` (necessari alla challenge anche offline) e la cartella FFmpeg; se `yt-dlp-ejs` non è installato la build avvisa e l'exe scaricherà i componenti da GitHub al primo avvio.
+
+## 📚 Cronologia
+
+Il programma nasce come seconda applicazione di Ultimate Video Translator AI (v1.8→v1.10: core riprogettato a pacchetto, processo separato, config autonoma). Con la separazione definitiva diventa progetto indipendente: un solo prodotto, una sola versione, zero dipendenze dall'app di traduzione.

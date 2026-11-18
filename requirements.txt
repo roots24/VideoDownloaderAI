@@ -1,0 +1,14 @@
+# Dipendenze di VideoDownloaderAI (Multi-Video Downloader).
+# Installazione:
+#     pip install -r requirements.txt
+#     python -m video_downloader
+# Build exe: python -m PyInstaller build.spec
+#
+# Requisiti esterni (non installabili via pip):
+# - Python 3.10+ (richiesto da yt-dlp 2026.x)
+# - un runtime JavaScript (Deno o Node): senza, YouTube risponde 403 Forbidden:
+#       winget install --id denoland.deno        (oppure OpenJS.NodeJS.LTS)
+
+customtkinter>=5.2.0
+yt-dlp>=2026.6.9  # le versioni precedenti non risolvono la challenge JS di YouTube -> 403 Forbidden
+yt-dlp-ejs>=0.8.0  # componenti JavaScript (nsig + PO token) usati dal motore

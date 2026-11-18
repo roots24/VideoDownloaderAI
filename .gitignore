@@ -1,0 +1,40 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Distributioni / build PyInstaller (nessun pattern *.spec qui: la ricetta di
+# build del programma E' codice e resta tracciata com'e')
+build/
+dist/
+
+# Tooling di test
+.pytest_cache/
+.coverage
+coverage.xml
+
+# Editor
+.vscode/
+
+# Windows / macOS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# === Dati locali del programma (mai in git) ================================
+# FFmpeg scaricato/tenuto qui: si rigenera da se' al primo bisogno.
+ffmpeg_persistent/
+
+# Preferenze macchina-specifiche, rigenerate dall'app al primo salvataggio.
+ffmpeg_settings.txt
+ffmpeg_settings.example.txt
+user_settings.json
+user_settings.json.tmp
+
+# Uscite di prova dei download
+*.mp4
+*.mkv
+*.webm
+*.part
+*.tmp
+*.log
