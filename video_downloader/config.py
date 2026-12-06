@@ -34,18 +34,34 @@ socket.setdefaulttimeout(30.0)
 # ==============================================================================
 # FFmpeg (risoluzione del binario + auto-aggiornamento)
 # ==============================================================================
-# Il binario vive in ffmpeg_persistent/ alla root del progetto, qui accanto al
-# pacchetto: e' la UNA installazione usata dal programma.
+# Il binario vive in `ffmpeg_persistent/` nella cartella "casa" del programma:
+# accanto all'eseguibile nella build .exe, alla root del progetto in sviluppo.
+# E' la UNICA installazione usata dal programma ed e' un file sostituito a mano.
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def is_frozen() -> bool:
+    """True quando il programma gira dall'exe PyInstaller (bundle onedir)."""
+    return hasattr(sys, '_MEIPASS')
+
+
+def app_dir() -> str:
+    """Cartella casa del programma: quella dell'eseguibile congelato, la root del
+    progetto in sviluppo. E' cio' che rende FFmpeg un file visibile e sostituibile
+    a mano dopo la build (NON dentro `_internal/`, dove PyInstaller scarica tutto
+    il resto: li' dentro nessuno cercherebbe FFmpeg per cambiarlo)."""
+    if is_frozen():
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return PROJECT_ROOT
 
 
 def get_ffmpeg_path():
     """Risolve FFmpeg con priorita' gerarchica:
-    1. directory salvata in `ffmpeg_settings.txt`;
-    2. `ffmpeg_persistent/` nella root del progetto;
+    1. directory salvata in `ffmpeg_settings.txt` (accanto all'exe, o la working
+       directory in sviluppo);
+    2. `ffmpeg_persistent/` nella cartella casa (`app_dir()`);
     3. `bin/` nella working directory;
-    4. bundle PyInstaller (`_MEIPASS`) del secondo exe;
-    5. fallback al comando 'ffmpeg' nel PATH di sistema."""
+    4. fallback al comando 'ffmpeg' nel PATH di sistema."""
     install_dir = get_ffmpeg_install_dir()
     ffmpeg_exe = os.path.join(install_dir, 'ffmpeg.exe')
     if os.path.exists(ffmpeg_exe):
@@ -54,19 +70,6 @@ def get_ffmpeg_path():
     local_bin = os.path.join(os.getcwd(), 'bin', 'ffmpeg.exe')
     if os.path.exists(local_bin):
         return local_bin
-
-    if hasattr(sys, '_MEIPASS'):
-        # .exe onedir: la cartella ffmpeg/ accanto all'eseguibile del downloader
-        for folder in ('ffmpeg', 'ffmpeg_persistent'):
-            next_to_exe = os.path.join(os.path.dirname(sys.executable), folder, 'ffmpeg.exe')
-            if os.path.exists(next_to_exe):
-                return next_to_exe
-        bundled_root = sys._MEIPASS
-        for p in (os.path.join(bundled_root, 'ffmpeg.exe'),
-                  os.path.join(bundled_root, 'ffmpeg', 'ffmpeg.exe'),
-                  os.path.join(bundled_root, 'ffmpeg_persistent', 'ffmpeg.exe')):
-            if os.path.exists(p):
-                return p
 
     return 'ffmpeg'
 
@@ -86,22 +89,17 @@ def _settings_path():
 
 
 def get_ffmpeg_install_dir():
-    """Recupera la directory di installazione preferita per FFmpeg."""
+    """Recupera la directory di installazione preferita per FFmpeg: quella salvata
+    in `ffmpeg_settings.txt` se esiste e punti a una cartella valida, altrimenti
+    la `ffmpeg_persistent/` della cartella casa (`app_dir()`: accanto all'exe
+    nella build, root del progetto in sviluppo)."""
     settings_file = _settings_path()
     if os.path.exists(settings_file):
         with open(settings_file, 'r') as f:
             path = f.read().strip()
             if path and os.path.isdir(path):
                 return path
-    if hasattr(sys, '_MEIPASS'):
-        bundled_settings = os.path.join(sys._MEIPASS, 'ffmpeg_settings.txt')
-        if os.path.exists(bundled_settings):
-            with open(bundled_settings, 'r') as f:
-                path = f.read().strip()
-                if path and os.path.isdir(path):
-                    return path
-    # Default: cartella persistente nella root del progetto
-    default_dir = os.path.join(PROJECT_ROOT, 'ffmpeg_persistent')
+    default_dir = os.path.join(app_dir(), 'ffmpeg_persistent')
     os.makedirs(default_dir, exist_ok=True)
     return default_dir
 

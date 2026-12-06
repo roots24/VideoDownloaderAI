@@ -88,7 +88,7 @@ GUI  →  service.DownloadService  →  engine.YtdlpBackend  →  yt-dlp
 
 | File / cartella | Descrizione |
 |---|---|
-| `ffmpeg_persistent/` | FFmpeg scaricato automaticamente (build win64); persiste tra gli aggiornamenti del programma |
+| `ffmpeg_persistent/` | L'unica installazione FFmpeg usata dal programma (build win64 scaricata da sola se manca/è vecchia): sta in `app_dir()/ffmpeg_persistent`, cioè **accanto all'.exe** nella build e alla root del progetto in sviluppo; è sostituibile a mano e persiste tra gli aggiornamenti |
 | `ffmpeg_settings.txt` | Percorso FFmpeg scelto dall'utente; accanto all'eseguibile nella build, nella working directory in sviluppo |
 | `user_settings.json` | Preferenze della GUI (oggi l'interruttore DNS Google); scrittura atomica `.tmp` + `os.replace` |
 
@@ -98,7 +98,7 @@ GUI  →  service.DownloadService  →  engine.YtdlpBackend  →  yt-dlp
 python -m pytest tests/ -q
 ```
 
-Suite headless (nessuna finestra, nessuna rete reale, yt-dlp simulato): **137 test** su core (profili, opzioni, cookie, naming, classificazione errori), servizio (coda, parallelismo, annullamento, retry), DNS Google (pacchetti sintetici, cache TTL, refcount, scope) e collante GUI/core.
+Suite headless (nessuna finestra, nessuna rete reale, yt-dlp simulato): **143 test** su core (profili, opzioni, cookie, naming, classificazione errori), servizio (coda, parallelismo, annullamento, retry), DNS Google (pacchetti sintetici, cache TTL, refcount, scope), config (gerarchia di risoluzione di FFmpeg: exe → file di preferenza → cartella casa → PATH) e collante GUI/core.
 
 `addopts`, `testpaths` e `pythonpath` sono già in `pyproject.toml`, quindi anche un semplice `pytest` funziona da qualsiasi cartella. La stessa suite gira automaticamente su CI (`.github/workflows/ci.yml`): `windows-latest` con Python 3.12 e 3.13 a ogni push/PR, installando il pacchetto con `pip install -e .[dev]` (così la build del pacchetto è verificata insieme ai test).
 
