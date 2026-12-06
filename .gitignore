@@ -7,6 +7,8 @@ __pycache__/
 # build del programma E' codice e resta tracciata com'e')
 build/
 dist/
+*.egg-info/
+.eggs/
 
 # Tooling di test
 .pytest_cache/
