@@ -17,12 +17,10 @@ Il core (`service.py`) non importa yt-dlp: parla solo con il protocollo `Backend
 """
 from __future__ import annotations
 
-import contextlib
 import importlib.util
 import os
 import shutil
 import threading
-from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -316,27 +314,3 @@ class YtdlpBackend:
         except Exception as exc:
             # Un solo punto di traduzione yt-dlp -> errori tipati dell'app
             raise classify(exc) from exc
-
-
-@contextlib.contextmanager
-def no_scope():
-    """Scope DNS neutro (usato quando la policy DNS è disattivata)."""
-    yield
-
-
-def make_service_dns_scope(enabled: bool, scope_factory: Callable[[], contextlib.AbstractContextManager] | None = None):
-    """Restituisce una factory di scope DNS; `None` se la funzione non serve.
-
-    L'iniezione (invece di `import google_dns` nel core) tiene il pacchetto
-    `download` indipendente dall'implementazione DNS."""
-    if not enabled or scope_factory is None:
-        return None
-    return scope_factory
-
-
-def collect_files(info: dict) -> Iterable[str]:
-    """Percorsi finali dichiarati da yt-dlp per le entry richieste."""
-    for richiesto in (info.get('requested_downloads') or []):
-        percorso = richiesto.get('filepath')
-        if percorso:
-            yield percorso

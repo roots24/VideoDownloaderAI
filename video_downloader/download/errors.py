@@ -192,8 +192,3 @@ def classify(exc: BaseException) -> DownloadError:
         if any(k in testo for k in chiavi):
             return tipo(str(exc))
     return DownloadError(str(exc))
-
-
-def from_cancelled_flag() -> JobCancelled:
-    """Errore canonico quando l'annullamento viene rilevato fuori da yt-dlp."""
-    return JobCancelled()
