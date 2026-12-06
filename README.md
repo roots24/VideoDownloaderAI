@@ -11,7 +11,7 @@ pip install -r requirements.txt
 python -m video_downloader [--url URL] [--folder CARTELLA] [--start]
 ```
 
-La finestra si crea sotto una root Tk nascosta: chiudendola termina il processo. Con `--url` il video è precaricato in coda; con `--start` parte da solo.
+La finestra si crea sotto una root Tk nascosta: chiudendola termina il processo. Con `--url` il video è precaricato in coda; con `--start` parte da solo. Per sviluppare: `pip install -e .[dev]` (versione e requisiti del pacchetto sono letti dagli stessi due file, quindi non c'è nulla da duplicare).
 
 ## 🗂 Struttura del progetto
 
@@ -22,6 +22,8 @@ La finestra si crea sotto una root Tk nascosta: chiudendola termina il processo.
 | `video_downloader/download/` | Core indipendente dalla GUI (`service`, `engine`, `profiles`, `errors`, `events`, `urls`) |
 | `video_downloader/google_dns.py` | Risolutore DNS RFC-1035 (8.8.8.8/8.8.4.4), patch `getaddrinfo` refcounted, cache TTL, fallback di sistema |
 | `bump_version.py` | Incremento di versione nel config e nel titolo del README |
+| `pyproject.toml` | Pacchetto del programma: versione e dipendenze sono **dinamiche** (lette da `config.APP_VERSION` e `requirements.txt`, quindi nessuna duplicazione), più la configurazione di pytest |
+| `.github/workflows/ci.yml` | CI: installa il pacchetto con `[dev]` e lancia la suite su `windows-latest` (Python 3.12 e 3.13) a ogni push/PR |
 
 ## 🧠 Architettura
 
@@ -97,6 +99,8 @@ python -m pytest tests/ -q
 ```
 
 Suite headless (nessuna finestra, nessuna rete reale, yt-dlp simulato): **137 test** su core (profili, opzioni, cookie, naming, classificazione errori), servizio (coda, parallelismo, annullamento, retry), DNS Google (pacchetti sintetici, cache TTL, refcount, scope) e collante GUI/core.
+
+`addopts`, `testpaths` e `pythonpath` sono già in `pyproject.toml`, quindi anche un semplice `pytest` funziona da qualsiasi cartella. La stessa suite gira automaticamente su CI (`.github/workflows/ci.yml`): `windows-latest` con Python 3.12 e 3.13 a ogni push/PR, installando il pacchetto con `pip install -e .[dev]` (così la build del pacchetto è verificata insieme ai test).
 
 ## 📦 Compilazione (.exe)
 

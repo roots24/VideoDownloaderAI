@@ -1,0 +1,53 @@
+[build-system]
+requires = ['setuptools>=68', 'wheel']
+build-backend = 'setuptools.build_meta'
+
+[project]
+name = 'videodownloaderai'
+description = 'Programma desktop autonomo per Windows: scarica video e playlist con yt-dlp (coda, parallelismo, annullamento cooperativo, errori in italiano).'
+readme = 'README.md'
+license = { file = 'LICENSE' }
+requires-python = '>=3.10'
+authors = [{ name = 'Banderivez' }]
+keywords = ['video-downloader', 'yt-dlp', 'playlist', 'customtkinter', 'gui']
+classifiers = [
+    'Development Status :: 5 - Production/Stable',
+    'Environment :: Win32 MS Windows',
+    'Intended Audience :: End Users/Desktop',
+    'License :: OSI Approved :: MIT License',
+    'Operating System :: Microsoft :: Windows',
+    'Programming Language :: Python :: 3',
+    'Programming Language :: Python :: 3.10',
+    'Topic :: Multimedia :: Video',
+]
+# Versione e dipendenze sono DINAMICHE: le fonti restano una sola e sono già in
+# repo (`APP_VERSION` in video_downloader/config.py e requirements.txt). Qui non
+# va mai duplicato nulla: bump_version.py continua a essere l'unico modo di
+# cambiare la versione, e `pip install -r requirements.txt` l'unico modo di
+# cambiare i requisiti.
+dynamic = ['version', 'dependencies']
+
+[project.optional-dependencies]
+# Serve solo per lo sviluppo: `pip install -e .[dev]` poi `python -m pytest tests/`
+dev = ['pytest>=8']
+
+[project.urls]
+Homepage = 'https://github.com/roots24/VideoDownloaderAI'
+Issues = 'https://github.com/roots24/VideoDownloaderAI/issues'
+
+[tool.setuptools.packages.find]
+include = ['video_downloader*']
+
+[tool.setuptools.dynamic]
+# Lettura statica (AST) della costante: nessun import di customtkinter/yt_dlp alla
+# costruzione del pacchetto.
+version = { attr = 'video_downloader.config.APP_VERSION' }
+dependencies = { file = ['requirements.txt'] }
+
+[tool.pytest.ini_options]
+# La suite è headless: nessuna finestra, nessuna rete reale, yt-dlp simulato.
+# `pythonpath` rende il pacchetto importabile senza installazione (come fa già
+# tests/conftest.py), così `pytest` funziona da qualsiasi cartella.
+testpaths = ['tests']
+pythonpath = ['.']
+addopts = '-q'

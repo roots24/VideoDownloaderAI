@@ -1,0 +1,42 @@
+name: CI
+
+# Un solo gate: la suite headless del programma (137 test) deve essere verde a
+# ogni push/PR. `windows-latest` perche' il programma e' Windows-only e perche'
+# sui runner Linux `customtkinter` importa tkinter che non e' installato di default.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.10 = minimo dichiarato (requires-python), 3.13 = usata in sviluppo
+        python-version: ['3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Allestisce Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      # Installando il pacchetto (e non le singole req) questo workflow verifica
+      # anche che pyproject.toml funzioni davvero: la versione resta dinamica,
+      # quindi qui sopra non compare mai un numero da aggiornare.
+      - name: Instala il pacchetto con i requisiti di sviluppo
+        run: python -m pip install --upgrade pip && pip install -e .[dev]
+
+      - name: Verifica che la versione resti unica (config.APP_VERSION)
+        run: python -c "import importlib.metadata as m, video_downloader.config as c; assert m.version('videodownloaderai') == c.APP_VERSION, 'versione duplicata o divergente'; print('versione:', c.APP_VERSION)"
+
+      - name: Suite headless
+        run: python -m pytest
