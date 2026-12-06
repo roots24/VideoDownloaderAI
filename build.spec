@@ -41,7 +41,7 @@ try:
 except ImportError:
     print('[spec] ATTENZIONE: yt-dlp-ejs non installato: l\'exe scarichera\' i '
           'componenti da GitHub al primo avvio (serve rete). '
-          'pip install -r requirements-downloader.txt per un bundle offline.')
+          'pip install -r requirements.txt per un bundle offline.')
 
 def _ffmpeg_datas(folder):
     """Lista file di una cartella ffmpeg (esclude residui di download)."""

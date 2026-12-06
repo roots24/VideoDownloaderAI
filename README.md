@@ -1,5 +1,7 @@
 # VideoDownloaderAI v1.10.0
 
+![Piattaforma](https://img.shields.io/badge/piattaforma-Windows-blue) ![Python](https://img.shields.io/badge/Python-3.10%2B-blue) ![Licenza](https://img.shields.io/badge/licenza-MIT-green)
+
 Programma desktop autonomo per Windows che scarica video e playlist con **yt-dlp**: coda con parallelismo, annullamento cooperativo, profili tipizzati, cookie dal browser e diagnosi degli errori in italiano. Nato come «Multi-Video Downloader» dentro Ultimate Video Translator AI, è oggi un **progetto indipendente**: non condivide codice né file di dati con altre app.
 
 ## 🚀 Installazione e avvio
@@ -110,3 +112,7 @@ La specifica raccoglie il pacchetto, i file dati di `yt-dlp-ejs` (necessari alla
 ## 📚 Cronologia
 
 Il programma nasce come seconda applicazione di Ultimate Video Translator AI (v1.8→v1.10: core riprogettato a pacchetto, processo separato, config autonoma). Con la separazione definitiva diventa progetto indipendente: un solo prodotto, una sola versione, zero dipendenze dall'app di traduzione.
+
+## 📄 Licenza
+
+MIT — vedi il file [`LICENSE`](LICENSE). Nota: le dipendenze restano di proprietà dei rispettivi autori e mantengono la propria licenza (`yt-dlp` è Unlicense/public domain, `customtkinter` è MIT, la build FFmpeg scaricata in `ffmpeg_persistent/` è GPL di terzi scaricata a runtime e non distribuita in questo repo).
