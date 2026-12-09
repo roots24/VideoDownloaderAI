@@ -194,10 +194,15 @@ class DownloadService:
             notifier = ThrottledNotifier(listener or self._listener,
                                          min_interval=self._settings.progress_interval)
             self._notifiers[job.id] = notifier
+            # B5: la future va assegnata DENTRO il lock. Fuori, il worker podia
+            # partire e concludersi prima della scrittura: `cancel()` e `wait()`
+            # non la trovavano e rinunciavano a qualunque azione sul lavoro.
+            # `ThreadPoolExecutor.submit` non attende l'inizio del lavoro, quindi
+            # nessuna chiamata bloccante resta sotto lock.
+            self._futures[job.id] = self._pool.submit(self._run_job, job, notifier)
 
         log.info("job %s accodato: %s [%s/%s]", job.id, job.url,
                  job.profile.category, job.profile.label)
-        self._futures[job.id] = self._pool.submit(self._run_job, job, notifier)
         return job
 
     def cancel(self, job_id: str) -> bool:

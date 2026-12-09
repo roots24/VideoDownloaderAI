@@ -391,6 +391,37 @@ def test_wait_su_job_sconosciuto_solleva_keyerror():
     svc.shutdown()
 
 
+# ----------------------------------------------------------------------
+# B5 — race sull'assegnazione della future: il worker poteva partire (e
+# concludersi) prima che `_futures[job.id]` fosse popolato; `cancel()` e
+# `wait()` non la trovavano e rinunciavano a qualunque azione sul lavoro.
+# ----------------------------------------------------------------------
+
+def test_la_future_e_gia_presente_appena_submit_ritorna(tmp_path):
+    """Invariante: dopo `submit` la future deve essere gia' registrata."""
+    svc = servizio(FakeBackend(ritardo=5.0), max_parallel=1)
+    try:
+        job = svc.submit(nuovo_job(tmp_path))
+        assert job.id in svc._futures
+    finally:
+        svc.shutdown(wait=False)
+
+
+def test_cancel_immediato_dopo_submit_non_lascia_il_job_in_coda(tmp_path):
+    """La finestra della race e' di microsecondi: submit+cancel ripetuti da un
+    thread diverso devono portare il job a uno stato terminale sempre, mai
+    lasciarlo `QUEUED` per sempre."""
+    for i in range(25):
+        svc = servizio(FakeBackend(ritardo=0.2), max_parallel=1)
+        try:
+            job = svc.submit(nuovo_job(tmp_path, url=f'https://example.com/gara-{i}'))
+            svc.cancel(job.id)
+            conclusso = svc.wait(job.id, timeout=10)
+            assert conclusso.state.terminal, f"giro {i}: job fermo a {conclusso.state}"
+        finally:
+            svc.shutdown(wait=False)
+
+
 def test_dls_scope_iniettato_quando_richiesto(tmp_path):
     assert servizio(dns=True).dns_scope_enabled is True
     assert servizio(dns=False).dns_scope_enabled is False
@@ -670,6 +701,48 @@ def test_backend_restituisce_i_percorsi_finali_di_yt_dlp(monkeypatch, tmp_path):
                                        naming=OutputNaming('/v'), notifier=notifier,
                                        job=None, cancel_event=threading.Event())
     assert risultato.files == ['/fine/filmato.mp3'] and risultato.title == 'Titolo Prova'
+
+
+def test_il_backend_raccoglie_i_percorsi_finali_dei_voci_di_playlist(monkeypatch, tmp_path):
+    """B6: il dizionario di una playlist NON ha `requested_downloads` (yt-dlp lo
+    popola dentro la singola entry): il vecchio codice ripiegava sui file raccolti
+    dagli hook di progresso, che sono gli INTERMEDI dei singoli stream
+    (`.f140.m4a`, `.f251.webm`), non i finali dopo merge/estratto audio."""
+    usa_adapter_finta(monkeypatch, info={
+        'title': 'Serie',
+        'entries': [
+            {'title': 'Ep1', 'requested_downloads': [{'filepath': '/fine/ep1.mp4'}]},
+            {'title': 'Ep2', 'requested_downloads': [{'filepath': '/fine/ep2.mp3'}]},
+        ]})
+
+    def raccogli_intermedi(self, info, download=True):
+        self.kw['files'].extend(['/x/ep1.f140.m4a', '/x/ep2.f251.webm'])
+
+    monkeypatch.setattr(AdapterFinta, 'process_ie_result', raccogli_intermedi)
+    risultato = YtdlpBackend().execute('https://example.com/playlist', profile_opts={},
+                                       settings=base_settings(), cookie_opts={},
+                                       naming=OutputNaming('/v'),
+                                       notifier=ThrottledNotifier(NullListener()),
+                                       job=None, cancel_event=threading.Event())
+    assert risultato.files == ['/fine/ep1.mp4', '/fine/ep2.mp3']
+    assert risultato.title == 'Serie'
+
+
+def test_playlist_senza_requested_downloads_ripiega_sui_file_degli_hook(monkeypatch, tmp_path):
+    """Il fallback sui file degli hook resta per le entry senza percorsi finali
+    (estrazione parziale): meglio un'informazione approssimativa di nessuna."""
+    usa_adapter_finta(monkeypatch, info={'title': 'Serie', 'entries': [{'title': 'Ep1'}]})
+
+    def raccogli(self, info, download=True):
+        self.kw['files'].append('/x/ep1.f140.m4a')
+
+    monkeypatch.setattr(AdapterFinta, 'process_ie_result', raccogli)
+    risultato = YtdlpBackend().execute('https://example.com/playlist', profile_opts={},
+                                       settings=base_settings(), cookie_opts={},
+                                       naming=OutputNaming('/v'),
+                                       notifier=ThrottledNotifier(NullListener()),
+                                       job=None, cancel_event=threading.Event())
+    assert risultato.files == ['/x/ep1.f140.m4a']
 
 
 def test_backend_usa_i_file_degli_hook_se_manca_requested_downloads(monkeypatch):

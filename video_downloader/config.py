@@ -11,6 +11,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import urllib.request
 import zipfile
 
@@ -94,13 +95,29 @@ def get_ffmpeg_install_dir():
     la `ffmpeg_persistent/` della cartella casa (`app_dir()`: accanto all'exe
     nella build, root del progetto in sviluppo)."""
     settings_file = _settings_path()
-    if os.path.exists(settings_file):
-        with open(settings_file, 'r') as f:
-            path = f.read().strip()
-            if path and os.path.isdir(path):
-                return path
+    try:
+        if os.path.exists(settings_file):
+            with open(settings_file, 'r') as f:
+                path = f.read().strip()
+                if path and os.path.isdir(path):
+                    return path
+    except OSError:
+        pass  # file di preferenze illeggibile: si ripiega sulla cartella casa
     default_dir = os.path.join(app_dir(), 'ffmpeg_persistent')
-    os.makedirs(default_dir, exist_ok=True)
+    try:
+        os.makedirs(default_dir, exist_ok=True)
+    except OSError:
+        # B4: cartella casa non scrivibile (exe in Program Files, checkout in
+        # sola lettura, antivirus) — `import config` NON deve fallire: con
+        # console=False l'utente vedrebbe solo un doppio click senza risposta.
+        # Si ripiega su una cache temporanea; check_and_update_ffmpeg() la
+        # ricreera' quando (e se) servira' un aggiornamento.
+        fallback = os.path.join(tempfile.gettempdir(), 'ffmpeg_persistent')
+        try:
+            os.makedirs(fallback, exist_ok=True)
+        except OSError:
+            pass
+        return fallback
     return default_dir
 
 
@@ -112,9 +129,30 @@ def save_ffmpeg_install_dir(path):
         f.write(path)
 
 
-# Anno minimo di build accettato dal check di obsolescenza FFmpeg (euristico:
-# cerca un anno nell'output di `ffmpeg -version`)
+# Anno minimo di build accettato dal check di obsolescenza FFmpeg. L'anno va
+# letto SOLO dalla riga della versione, prendendo il piu' recente: nella prima
+# riga compare sempre anche l'inizio del copyright ("Copyright (c) 2000-2026
+# the FFmpeg developers") e `re.search` sul primo anno dell'output restituiva
+# sempre 2000, giudicando obsolete anche le build recentissime (bug B1).
 FFMPEG_MIN_BUILD_YEAR = 2024
+# Marker che certifica che il binario nella cartella di installazione e' stato
+# messo li' dal programma dopo un download riuscito: solo quello viene
+# sostituito dal check automatico. Un FFmpeg messo a mano (nessun marker) — il
+# README promette "sostituibile a mano e persiste tra gli aggiornamenti" — non
+# viene mai sovrascritto in silenzio (bug B1).
+FFMPEG_MANAGED_MARKER = '.vdai-managed'
+
+
+def _ffmpeg_build_is_old(stdout) -> bool:
+    """True solo se la RIGA della versione dichiara una build meno recente
+    dell'anno minimo. Con output senza anni (`ffmpeg version N-12345-gabc`)
+    NON si forza il re-download: comportamento storico preservato."""
+    prima_riga = (stdout or '').splitlines()[0] if stdout else ''
+    anni = [int(a) for a in re.findall(r'(?:19|20)\d{2}', prima_riga)]
+    # L'anno della build e' il piu' alto presente nella riga della versione
+    # (git-YYYY-MM-DD, 7.1-YYYY-, il 2026 del copyright a fine riga), non il
+    # primo dell'intervallo di copyright che apre a 2000.
+    return bool(anni) and max(anni) < FFMPEG_MIN_BUILD_YEAR
 
 
 def set_ffmpeg_bin(path):
@@ -130,14 +168,25 @@ def set_ffmpeg_bin(path):
             os.environ['PATH'] = install_dir + os.pathsep + current
 
 
-def check_and_update_ffmpeg(custom_install_dir=None):
+def check_and_update_ffmpeg(custom_install_dir=None, *, force=False):
     """Auto-aggiornamento del motore FFmpeg: se il binario manca o e' vecchio,
     scarica l'ultima release win64-gpl-shared da GitHub, estrae in una temp
-    folder e copia i binari nella directory di installazione."""
+    folder e copia i binari nella directory di installazione.
+
+    Ritorna la terna `(successo, messaggio, genere)` con `genere` uno di:
+      'updated'  binario scaricato e installato;
+      'uptodate' binario attuale ok, niente da fare;
+      'skipped'  nessuna azione possibile (piattaforma non supportata, oppure
+                 FFmpeg installato a mano e non gestito dal programma);
+      'error'    fallimento del download/estrazione.
+    Il chiamante non deve mai riconoscere l'esito dal testo del messaggio
+    (euristica fragile, bug B7): usi il `genere`. Con `force=True` (pulsante
+    "Update FFmpeg Engine") il binario viene sostituito anche se non porta il
+    marker `.vdai-managed` di un FFmpeg installato a mano."""
     if sys.platform != 'win32':
         return False, ("Download automatico FFmpeg non supportato su questa piattaforma "
                        "(build disponibili solo per Windows): installa ffmpeg manualmente "
-                       "(es. 'brew install ffmpeg' o 'sudo apt install ffmpeg')")
+                       "(es. 'brew install ffmpeg' o 'sudo apt install ffmpeg')"), 'skipped'
     install_dir = custom_install_dir if custom_install_dir else get_ffmpeg_install_dir()
     local_ffmpeg_exe = os.path.join(install_dir, 'ffmpeg.exe')
 
@@ -148,10 +197,16 @@ def check_and_update_ffmpeg(custom_install_dir=None):
             res = subprocess.run([local_ffmpeg_exe, '-version'], capture_output=True, text=True,
                                  encoding='utf-8', errors='replace',
                                  creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            version_match = re.search(r'20\d{2}', res.stdout)
-            # Se l'output non contiene un anno, NON forziamo un re-download
-            if version_match and int(version_match.group()) < FFMPEG_MIN_BUILD_YEAR:
-                is_old = True
+            is_old = _ffmpeg_build_is_old(res.stdout)
+
+        # B1: la sostituzione automatica riguarda solo il binario che il
+        # programma ha messo li' lui (marker). Un FFmpeg piazzato a mano resta
+        # dov'e', anche se meno recente dell'anno minimo.
+        gestito = os.path.exists(os.path.join(install_dir, FFMPEG_MANAGED_MARKER))
+        if exists and is_old and not gestito and not force:
+            return False, ("FFmpeg installato a mano, meno recente dell'anno minimo: "
+                           "non viene sostituito automaticamente (premi "
+                           "\"Update FFmpeg Engine\" per forzare l'aggiornamento)."), 'skipped'
 
         if not exists or is_old:
             url = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip'
@@ -173,14 +228,25 @@ def check_and_update_ffmpeg(custom_install_dir=None):
                 raise Exception("Binario ffmpeg.exe non trovato nell'archivio scaricato")
 
             shutil.rmtree(temp_folder, ignore_errors=True)
-            save_ffmpeg_path(local_ffmpeg_exe)
+            # Il marker dichiara che da qui la cartella e' gestita dal
+            # programma: il prossimo check potra' sostituirla.
+            try:
+                with open(os.path.join(install_dir, FFMPEG_MANAGED_MARKER), 'w',
+                          encoding='utf-8') as f:
+                    f.write(APP_VERSION)
+            except OSError:
+                pass  # niente marker: il prossimo check non sostituisca, accettabile
+            try:
+                save_ffmpeg_path(local_ffmpeg_exe)
+            except OSError:
+                pass  # file di preferenze non scrivibile: il percorso si risolve comunque
             set_ffmpeg_bin(local_ffmpeg_exe)
-            return True, "FFmpeg aggiornato correttamente!"
-        return False, "FFmpeg è già aggiornato."
+            return True, "FFmpeg aggiornato correttamente!", 'updated'
+        return False, "FFmpeg è già aggiornato.", 'uptodate'
     except Exception as e:
         temp_folder = os.path.join(install_dir, '_temp_download')
         shutil.rmtree(temp_folder, ignore_errors=True)
-        return False, f"Errore FFmpeg: {e}"
+        return False, f"Errore FFmpeg: {e}", 'error'
 
 
 # Percorso globale per l'eseguibile FFmpeg usato dal core (yt-dlp lo usa come

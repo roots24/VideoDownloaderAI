@@ -193,6 +193,7 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
             self.entry_path.insert(0, prefill_folder)
         if prefill_url:
             self.entry_url.insert(0, prefill_url)
+            self._aggiorna_default_playlist()
         threading.Thread(target=self.check_ffmpeg_on_startup, daemon=True).start()
 
     def setup_ui(self):
@@ -250,6 +251,18 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
         self.entry_url = ctk.CTkEntry(self.entry_url_container, placeholder_text="https://...", height=32)
         self.entry_url.pack(side="left", fill="x", expand=True, padx=(0, 10))
         ctk.CTkButton(self.entry_url_container, text="Incolla", width=80, height=32, command=self.paste_url).pack(side="right")
+        # B3: incollare il link "normale" di un video dentro una playlist
+        # (watch?v=..&list=PL..) scaricava TUTTA la playlist: `Job.noplaylist`
+        # esisteva ma la GUI non lo passava mai. Il default segue l'URL
+        # (video singolo -> True, playlist pura -> False) e l'utente puo'
+        # sempre correggere con la checkbox.
+        self.noplaylist_var = ctk.BooleanVar(value=True)
+        self.only_video_check = ctk.CTkCheckBox(
+            self.url_frame,
+            text="Solo questo video (ignora la playlist se l'URL ne fa parte)",
+            variable=self.noplaylist_var, font=("Roboto", 12))
+        self.only_video_check.pack(anchor="w", pady=(0, 5))
+        self.entry_url.bind('<KeyRelease>', self._aggiorna_default_playlist)
 
         self.path_frame = ctk.CTkFrame(self.input_panel, fg_color="transparent")
         self.path_frame.pack(padx=20, pady=(5, 15), fill="x")
@@ -266,7 +279,15 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
         self.btn_download.pack(pady=15)
 
         # --- CODA DOWNLOADS (L'unica area che si espande e contrae) ---
-        ctk.CTkLabel(self.main_container, text="📥 CODA DOWNLOAD ATTIVI", font=("Roboto", 15, "bold"), text_color="gray").pack(pady=(10, 0))
+        coda_header = ctk.CTkFrame(self.main_container, fg_color="transparent")
+        coda_header.pack(pady=(10, 0), fill="x", padx=30)
+        ctk.CTkLabel(coda_header, text="📥 CODA DOWNLOAD ATTIVI", font=("Roboto", 15, "bold"), text_color="gray").pack(side="left")
+        # B8: le righe dei job conclusi restavano in memoria e sullo scroll per
+        # tutta la sessione; questo pulsante le libera.
+        self.btn_svuota_conclusi = ctk.CTkButton(coda_header, text="🧹 Svuota conclusi", width=150,
+                                                 height=26, fg_color="transparent", border_width=1,
+                                                 command=self.svuota_conclusi)
+        self.btn_svuota_conclusi.pack(side="right")
         self.downloads_frame = ctk.CTkScrollableFrame(self.main_container, width=650, height=280)
         self.downloads_frame.pack(padx=30, pady=10, fill="both", expand=True)
 
@@ -327,6 +348,22 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
                 config, dns_scope_factory=google_dns.scope)
         return self._service
 
+    @staticmethod
+    def _default_noplaylist_per(url: str) -> bool:
+        """URL di sola playlist (`list=` senza `v=`) -> scarica la playlist;
+        in ogni altro caso (video singolo, video dentro playlist) -> solo il
+        video scelto. E' il default della checkbox B3, non un vincolo: l'utente
+        puo' cambiarlo a mano."""
+        return 'list=' not in url or 'v=' in url
+
+    def _aggiorna_default_playlist(self, *_):
+        """Aggiorna il default della checkbox quando cambia l'URL (digitazione,
+        Incolla, prefill da CLI)."""
+        try:
+            self.noplaylist_var.set(self._default_noplaylist_per(self.entry_url.get()))
+        except Exception:
+            pass          # finestra chiusa durante l'aggiornamento
+
     def start_download(self):
         """Mette in coda un job: la GUI non gestisce ne' thread ne' concorrenza.
 
@@ -350,8 +387,12 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
             return messagebox.showerror("Errore", f"Configurazione di download non valida: {e}")
 
         job = Job(url=url, profile=profilo, save_path=save_path,
-                  browser=browser, preset=self.preset_var.get())
+                  browser=browser, preset=self.preset_var.get(),
+                  noplaylist=self.noplaylist_var.get())
 
+        # B5: la scritta "In coda..." deve essere dipinta PRIMA del submit:
+        # su un job che parte subito, gli eventi reali di progresso arriverebbero
+        # prima e verrebbero sovrascritti dall'etichetta di attesa.
         job_row = DownloadJobRow(self.downloads_frame, filename="Inizializzazione...")
         job_row.enable_cancel(lambda: self.annulla_job(job.id))
         self._rows[job.id] = job_row
@@ -374,25 +415,81 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
                 riga.set_cancelling()
 
     def paste_url(self):
-        try: self.entry_url.delete(0, "end"); self.entry_url.insert(0, self.clipboard_get())
+        try:
+            self.entry_url.delete(0, "end"); self.entry_url.insert(0, self.clipboard_get())
+            self._aggiorna_default_playlist()
         except Exception as e: messagebox.showerror("Errore", f"Impossibile incollare: {e}")
 
     def browse_folder(self):
         folder = filedialog.askdirectory()
         if folder: self.entry_path.delete(0, "end"); self.entry_path.insert(0, folder)
 
-    def _run_ffmpeg_check(self, notify_on_success=True, button=None):
+    def _run_ffmpeg_check(self, notify_on_success=True, button=None, all_avvio=False,
+                          force=False):
         """Esegue config.check_and_update_ffmpeg() in background (mai bloccare la UI)
-        e notifica l'esito. `button` (se presente) viene riabilitato a fine operazione."""
+        e notifica l'esito sul thread UI. `button` (se presente) viene riabilitato a
+        fine operazione; `all_avvio` presenta l'esito senza dialoghi (B7); `force`
+        sostituisce anche un FFmpeg installato a mano (pulsante)."""
         def worker():
-            success, message = config.check_and_update_ffmpeg()
-            if success and notify_on_success:
-                self.after(0, lambda: messagebox.showinfo("Successo", message))
-            elif not success and "già aggiornato" not in message:
-                self.after(0, lambda: messagebox.showerror("Errore", message))
-            if button is not None:
-                self.after(0, lambda: button.configure(state="normal", text="Update FFmpeg Engine"))
-        threading.Thread(target=worker, daemon=True).start()
+            esito = config.check_and_update_ffmpeg(force=force)
+            try:
+                self.after(0, lambda: self._notifica_esito_ffmpeg(
+                    esito, notify_on_success=notify_on_success, button=button,
+                    all_avvio=all_avvio))
+            except Exception:
+                pass      # finestra chiusa mentre il worker stava notificando
+
+    def _notifica_esito_ffmpeg(self, esito, notify_on_success=True, button=None,
+                               all_avvio=False):
+        """Presenta l'esito del check FFmpeg senza riconoscerlo dal testo del
+        messaggio (B7): e' il terzo valore della terna a dire cosa e' successo
+        ('updated' | 'uptodate' | 'skipped' | 'error').
+
+        All'avvio automatico NON si mostra mai un dialogo — un utente offline
+        riceveva un `showerror` modale a ogni lancio, prima di poter premere
+        START: l'informazione (solo se c'e' qualcosa da dire) finisce
+        nell'etichetta di stato del motore. I pop-up restano solo per la
+        richiesta esplicita del pulsante "Update FFmpeg Engine"."""
+        successo, messaggio, genere = esito
+        if all_avvio:
+            if genere in ('updated', 'skipped', 'error'):
+                self._riga_stato_ffmpeg(messaggio)
+        elif genere == 'error':
+            messagebox.showerror("Errore", messaggio)
+        elif genere in ('updated', 'skipped') and notify_on_success:
+            messagebox.showinfo("Successo", messaggio)
+        # 'uptodate' resta silenzioso anche dal pulsante (comportamento storico)
+        if button is not None:
+            button.configure(state="normal", text="Update FFmpeg Engine")
+
+    def _riga_stato_ffmpeg(self, messaggio):
+        """Aggiunge una riga all'etichetta di stato del motore (l'avvio non
+        interrompe con dialoghi: B7)."""
+        def applica():
+            try:
+                corrente = str(self.lbl_engine_health.cget("text"))
+                self.lbl_engine_health.configure(text=f"{corrente}\n🎬 FFmpeg: {messaggio}")
+            except Exception:
+                pass      # finestra chiusa mentre il worker stava notificando
+        self.after(0, applica)
+
+    def svuota_conclusi(self):
+        """Rimuove dalla coda le righe dei job conclusi (B8): libera i widget Tk
+        e i riferimenti ai job terminati. I job in coda o in esecuzione restano.
+        Ritorna quante righe sono state rimosse."""
+        rimossi = 0
+        for job_id in list(self._rows):
+            job = self._service.get(job_id) if self._service is not None else None
+            if job is not None and not job.state.terminal:
+                continue
+            riga = self._rows.pop(job_id, None)
+            if riga is not None:
+                try:
+                    riga.destroy()
+                except Exception:
+                    pass  # widget gia' distrutto con la finestra
+            rimossi += 1
+        return rimossi
 
     def on_close(self):
         """Chiude la finestra fermando i download in corso.
@@ -426,13 +523,18 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
             pass  # finestra chiusa durante la verifica
 
     def check_ffmpeg_on_startup(self):
-        """Verifica l'aggiornamento di FFmpeg all'avvio: nessun alert se già aggiornato."""
-        self._run_ffmpeg_check(notify_on_success=True)
+        """Verifica l'aggiornamento di FFmpeg all'avvio: nessun dialogo, mai —
+        neppure su successo o su errore di rete (B7); al massimo una riga
+        nell'etichetta di stato."""
+        self._run_ffmpeg_check(notify_on_success=False, all_avvio=True)
 
     def check_and_update_ffmpeg(self):
-        """Pulsante "Update FFmpeg Engine": check in background + riabilitazione pulsante."""
+        """Pulsante "Update FFmpeg Engine": check in background + riabilitazione
+        pulsante. `force=True`: la richiesta esplicita sostituisce anche un
+        FFmpeg installato a mano senza marker (B1)."""
         self.btn_update_ffmpeg.configure(state="disabled", text="⏳ Aggiornamento...")
-        self._run_ffmpeg_check(notify_on_success=True, button=self.btn_update_ffmpeg)
+        self._run_ffmpeg_check(notify_on_success=True, button=self.btn_update_ffmpeg,
+                               force=True)
 
 
 # ==============================================================================

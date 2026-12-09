@@ -1,7 +1,8 @@
 name: CI
 
-# Un solo gate: la suite headless del programma (137 test) deve essere verde a
-# ogni push/PR. `windows-latest` perche' il programma e' Windows-only e perche'
+# Un solo gate: la suite headless del programma deve essere verde a
+# ogni push/PR (il conteggio dei test non è duplicato qui: era divergente
+# tra README e CI, vedi BUGS B9). `windows-latest` perche' il programma e' Windows-only e perche'
 # sui runner Linux `customtkinter` importa tkinter che non e' installato di default.
 on:
   push:

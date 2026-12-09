@@ -220,6 +220,228 @@ def test_lo_scope_dns_si_cambia_anche_dopo_la_creazione_del_servizio():
         svc.shutdown(wait=False)
 
 
+def _start_senza_tk(monkeypatch, noplaylist, ordine=None):
+    """Esegue `start_download` su una finestra finta (nessun Tk): intercetta il
+    `Job` arrivato al servizio e la riga creata. Restituisce (finestra, servizio,
+    riga)."""
+    from video_downloader import app as v
+
+    class ServizioCheRegistra:
+        def __init__(self):
+            self.sottoposti = []
+
+        def submit(self, job, listener):
+            if ordine is not None:
+                ordine.append('SUBMIT')
+            self.sottoposti.append(job)
+            return job
+
+        def cancel(self, job_id):
+            return True
+
+    class RigaFinta:
+        def __init__(self, master=None, filename=''):
+            self.progressi = []
+            self.distrutta = False
+
+        def enable_cancel(self, cb):
+            self.cancel_cb = cb
+
+        def update_progress(self, percent, text):
+            if ordine is not None:
+                ordine.append(text)
+            self.progressi.append((percent, text))
+
+        def destroy(self):
+            self.distrutta = True
+
+    servizio = ServizioCheRegistra()
+    monkeypatch.setattr(v, 'DownloadJobRow', RigaFinta)
+    finestra = types.SimpleNamespace(
+        entry_url=types.SimpleNamespace(get=lambda: 'https://www.youtube.com/watch?v=abc&list=PL1'),
+        entry_path=types.SimpleNamespace(get=lambda: ''),
+        browser_var=types.SimpleNamespace(get=lambda: 'None'),
+        selected_category=types.SimpleNamespace(get=lambda: 'Risoluzione'),
+        selected_format=types.SimpleNamespace(get=lambda: 'HD (720p MP4)'),
+        preset_var=types.SimpleNamespace(get=lambda: 'medium'),
+        noplaylist_var=types.SimpleNamespace(get=lambda: noplaylist),
+        downloads_frame=None,               # la riga e' finta, il master non serve
+        service=servizio,
+        _rows={})
+    v.YoutubeDownloaderGUI.start_download(finestra)
+    return finestra, servizio, finestra._rows[next(iter(finestra._rows))]
+
+
+def test_la_gui_passa_noplaylist_al_servizio(monkeypatch):
+    """B3: il campo `Job.noplaylist` esisteva ma la GUI non lo passava mai:
+    incollare il link normale di un video dentro una playlist scaricava tutta
+    la playlist."""
+    _, servizio, _ = _start_senza_tk(monkeypatch, noplaylist=True)
+    assert servizio.sottoposti[0].noplaylist is True
+
+
+def test_la_gui_col_checkbox_spento_lascia_scaricare_la_playlist(monkeypatch):
+    """Con la checkbox spento `Job.noplaylist` resta False e il servizio omette
+    la chiave da `profile_opts` (gia' coperto lato core da
+    `test_playlist_items_e_noplaylist_passano_al_backend`: qui si esercita
+    infine il percorso GUI, che prima non lo passava mai)."""
+    _, servizio, _ = _start_senza_tk(monkeypatch, noplaylist=False)
+    assert servizio.sottoposti[0].noplaylist is False
+
+
+def test_la_scritta_in_coda_e_pianificata_prima_del_submit(monkeypatch):
+    """B5 (collante GUI): su un job che parte subito, gli eventi reali di
+    progresso devono arrivare DOPO l'etichetta d'attesa, non essere
+    sovrascritti da essa."""
+    ordine = []
+    _start_senza_tk(monkeypatch, noplaylist=True, ordine=ordine)
+    assert ordine[:2] == ['⏳ In coda...', 'SUBMIT']
+
+
+@pytest.mark.parametrize('url, atteso', [
+    ('https://www.youtube.com/watch?v=abc&list=PLxyz', True),   # video dentro playlist
+    ('https://www.youtube.com/watch?v=abc', True),               # video singolo
+    ('https://www.youtube.com/playlist?list=PLxyz', False),      # playlist pura
+])
+def test_il_default_della_checkbox_segue_l_url(url, atteso):
+    from video_downloader import app as v
+    assert v.YoutubeDownloaderGUI._default_noplaylist_per(url) is atteso
+
+
+# ----------------------------------------------------------------------
+# B7 — il check FFmpeg all'avvio non apre MAI dialoghi (un utente offline
+# riceveva «Errore FFmpeg» modale a ogni avvio, prima di poter premere
+# START); i pop-up restano solo per la richiesta esplicita del pulsante.
+# B8 — le righe dei job conclusi vanno liberate («Svuota conclusi»).
+# ----------------------------------------------------------------------
+
+@pytest.fixture
+def popup(monkeypatch):
+    """Raccoglie i dialoghi messagebox senza mostrarli."""
+    from video_downloader import app as v
+    chiami = []
+    for nome in ('showerror', 'showinfo', 'showwarning'):
+        monkeypatch.setattr(v.messagebox, nome,
+                            lambda *a, _n=nome: chiami.append((_n, a[-1] if a else '')))
+    return chiami
+
+
+def _finestra_check():
+    """Finestra finta per la presentazione dell'esito FFmpeg: `after()` esegue
+    subito, l'etichetta di stato registra le configurazioni."""
+    from video_downloader import app as v
+
+    class _F:
+        _notifica_esito_ffmpeg = v.YoutubeDownloaderGUI._notifica_esito_ffmpeg
+        _riga_stato_ffmpeg = v.YoutubeDownloaderGUI._riga_stato_ffmpeg
+
+        def __init__(self):
+            self.settaggi = []
+            self.lbl_engine_health = types.SimpleNamespace(
+                cget=lambda chiave='text': '⏳ Verifica motore YouTube...',
+                configure=lambda **kw: self.settaggi.append(kw))
+
+        def after(self, delay, fn):
+            fn()
+
+    return _F()
+
+
+class _PulsanteFinto:
+    def __init__(self):
+        self.configurazioni = []
+
+    def configure(self, **kw):
+        self.configurazioni.append(kw)
+
+
+def test_allavvio_offline_apre_solo_letichetta_di_stato(popup):
+    finestra = _finestra_check()
+    finestra._notifica_esito_ffmpeg((False, 'Errore FFmpeg: rete assente', 'error'),
+                                    all_avvio=True)
+    assert popup == []                       # nessun dialogo a schermo
+    assert any('FFmpeg' in str(s.get('text', '')) for s in finestra.settaggi)
+
+
+def test_allavvio_nemmeno_il_successo_e_un_dialogo(popup):
+    """B1/consequence 3: `showinfo("Successo")` a ogni avvio anche con tutto a
+    posto: l'avvio non interrompe mai, al massimo una riga di stato."""
+    finestra = _finestra_check()
+    finestra._notifica_esito_ffmpeg((True, 'FFmpeg aggiornato correttamente!', 'updated'),
+                                    all_avvio=True)
+    assert popup == []
+    assert finestra.settaggi
+
+
+def test_check_aggiornato_silenzioso_anche_dal_pulsante(popup):
+    finestra = _finestra_check()
+    pulsante = _PulsanteFinto()
+    finestra._notifica_esito_ffmpeg((False, 'FFmpeg è già aggiornato.', 'uptodate'),
+                                    button=pulsante)
+    assert popup == []
+    assert pulsante.configurazioni           # il pulsante viene comunque riabilitato
+
+
+def test_il_pulsante_mostra_errore_una_sola_volta(popup):
+    finestra = _finestra_check()
+    pulsante = _PulsanteFinto()
+    finestra._notifica_esito_ffmpeg((False, 'Errore FFmpeg: GitHub irraggiungibile', 'error'),
+                                    button=pulsante)
+    assert [nome for nome, _ in popup] == ['showerror']
+    assert pulsante.configurazioni
+
+
+def test_il_pulsante_conferma_laggiornamento_riuscito(popup):
+    finestra = _finestra_check()
+    finestra._notifica_esito_ffmpeg((True, 'FFmpeg aggiornato correttamente!', 'updated'),
+                                    button=_PulsanteFinto())
+    assert [nome for nome, _ in popup] == ['showinfo']
+
+
+def _job_con_stato(stato):
+    from video_downloader.download import Job, JobState
+    job = Job(url='https://x/v', profile=profiles.default_for('Risoluzione'),
+              save_path='/tmp/x')
+    job.state = JobState[stato]
+    return job
+
+
+def test_svuota_conclusi_rimuove_voce_e_distruge_la_riga():
+    """B8: le righe dei job conclusi restavano in memoria e sullo scroll per
+    tutta la sessione."""
+    from video_downloader import app as v
+
+    class _Riga:
+        def __init__(self):
+            self.distrutta = False
+
+        def destroy(self):
+            self.distrutta = True
+
+    conclusa, viva = _Riga(), _Riga()
+    stati = {'finito': _job_con_stato('COMPLETED'), 'vivo': _job_con_stato('RUNNING')}
+    finestra = types.SimpleNamespace(_rows={'finito': conclusa, 'vivo': viva},
+                                     _service=types.SimpleNamespace(get=stati.get))
+    assert v.YoutubeDownloaderGUI.svuota_conclusi(finestra) == 1
+    assert list(finestra._rows) == ['vivo']
+    assert conclusa.distrutta and not viva.distrutta
+
+
+def test_annulla_job_su_id_gia_rimosso_dalla_ui_non_solleva():
+    """Dopo la pulizia, annullare un job gia' tolto dalla coda non deve
+    esplodere (invariante da bloccare con un test)."""
+    from video_downloader import app as v
+    finestra = types.SimpleNamespace(
+        service=types.SimpleNamespace(cancel=lambda job_id: True),   # job esistente
+        _rows={})                                                    # riga gia' rimossa
+    v.YoutubeDownloaderGUI.annulla_job(finestra, 'rimosso-dalla-ui')
+
+
+def test_la_finestra_espone_la_pulizia_dei_conclusi():
+    from video_downloader import app as v
+    assert hasattr(v.YoutubeDownloaderGUI, 'svuota_conclusi')
+
+
 def test_linterruttore_dns_aggiorna_il_servizio_gia_creato(monkeypatch, tmp_path):
     """Il servizio non viene ricostruito (perderebbe coda e job in corso)."""
     from video_downloader import app as v

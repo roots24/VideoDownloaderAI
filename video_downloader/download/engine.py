@@ -258,6 +258,27 @@ class ExecutionResult:
     title: str = ''
 
 
+def _finali(info: dict) -> list[str]:
+    """Percorsi FINALI (post post-processori) dal risultato dell'estrazione.
+
+    yt-dlp popola `requested_downloads` dentro `process_info`, cioe' per la
+    singola entry video: il dizionario di una playlist NON ce l'ha, sta dentro
+    le singole `entries`. senza questa raccolta una playlist ripiegava sui file
+    raccolti dagli hook di progresso, che sono quelli INTERMEDI del singolo
+    stream (`.f140.m4a`, `.f251.webm`), non quelli dopo merge/estratto audio
+    (bug B6)."""
+    def da_entry(d):
+        return [r.get('filepath') for r in (d.get('requested_downloads') or [])
+                if r.get('filepath')]
+
+    voci = info.get('entries')
+    if isinstance(voci, list):            # playlist: un elenco per entry
+        out = [p for v in voci if isinstance(v, dict) for p in da_entry(v)]
+        if out:
+            return out
+    return da_entry(info)
+
+
 class Backend(Protocol):
     """Contratto del motore di download (permette backend finti nei test)."""
 
@@ -303,9 +324,9 @@ class YtdlpBackend:
                 ydl.process_ie_result(info, download=True)
 
                 # `requested_downloads` è la fonte autoritativa dei percorsi FINALI
-                # (dopo i post-processori: es. m4a -> mp3)
-                finali = [r.get('filepath') for r in (info.get('requested_downloads') or [])
-                          if r.get('filepath')]
+                # (dopo i post-processori: es. m4a -> mp3); per le playlist vive
+                # dentro le singole entry (`_finali` le raccoglie entrambe).
+                finali = _finali(info)
                 return ExecutionResult(files=finali or files, title=titolo)
         except DownloadCancelled as exc:
             raise JobCancelled(str(exc) or 'Download annullato') from exc

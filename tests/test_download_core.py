@@ -189,6 +189,36 @@ def test_snapshot_senza_totale_non_divide_per_zero():
     assert snap.ratio == 0.0 and snap.total_bytes is None
 
 
+# ----------------------------------------------------------------------
+# B2 — barra progresso sui flussi DASH/HLS: la chiave yt-dlp per la dimensione
+# non nota in anticipo e' `total_bytes_estimate`, che il snapshot vecchio non
+# leggeva (barra ferma a 0% per quasi tutto il download, poi schiaccio a 100%).
+# ----------------------------------------------------------------------
+
+def test_snapshot_usa_la_stima_quando_il_totale_non_e_noto():
+    snap = ProgressSnapshot.from_hook({'status': 'downloading',
+                                       'downloaded_bytes': 5_000_000,
+                                       'total_bytes_estimate': 40_000_000,
+                                       '_percent_str': ' 12.5% '})
+    assert snap.ratio == pytest.approx(0.125)
+    assert snap.total_bytes == 40_000_000 and snap.text == '12.5%'
+
+
+def test_stima_sottostimata_la_barra_non_supera_il_cento_per_cento():
+    """CTkProgressBar.set() accetta solo valori in 0..1: con stima bassa il
+    rapporto va clampato, non pode andare a 1.25 e rompere la GUI."""
+    snap = ProgressSnapshot.from_hook({'status': 'downloading',
+                                       'downloaded_bytes': 50_000_000,
+                                       'total_bytes_estimate': 40_000_000})
+    assert snap.ratio == 1.0
+
+
+def test_il_totale_noto_ha_precedenza_sulla_stima():
+    snap = ProgressSnapshot.from_hook({'status': 'downloading', 'downloaded_bytes': 25,
+                                       'total_bytes': 100, 'total_bytes_estimate': 10})
+    assert snap.total_bytes == 100 and snap.ratio == 0.25
+
+
 def test_throttle_comprime_il_progresso_ma_non_gli_stati():
     clock, listener = Clock(), RecordingListener()
     notifier = ThrottledNotifier(listener, min_interval=0.5, clock=clock)

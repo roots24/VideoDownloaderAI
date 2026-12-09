@@ -46,8 +46,16 @@ class ProgressSnapshot:
     @classmethod
     def from_hook(cls, d: dict) -> ProgressSnapshot:
         downloaded = d.get('downloaded_bytes') or 0
-        total = d.get('total_bytes') or d.get('final_filesize')
+        # `total_bytes_estimate` e' la chiave che yt-dlp usa quando la dimensione
+        # totale non e' nota in anticipo: succede quasi sempre sui flussi
+        # DASH/HLS (lo standard di YouTube). Meglio una stima che una barra
+        # ferma a zero per tutto il download (bug B2).
+        total = (d.get('total_bytes') or d.get('final_filesize')
+                 or d.get('total_bytes_estimate'))
         ratio = (downloaded / total) if (downloaded and total) else 0.0
+        # Clamp obbligatorio: con una stima sottostimata il rapporto puo'
+        # superare 1 e CTkProgressBar.set() accetta solo valori in 0..1.
+        ratio = min(max(ratio, 0.0), 1.0)
         return cls(
             downloaded_bytes=downloaded,
             total_bytes=total,

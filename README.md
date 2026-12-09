@@ -24,6 +24,7 @@ La finestra si crea sotto una root Tk nascosta: chiudendola termina il processo.
 | `bump_version.py` | Incremento di versione nel config e nel titolo del README |
 | `pyproject.toml` | Pacchetto del programma: versione e dipendenze sono **dinamiche** (lette da `config.APP_VERSION` e `requirements.txt`, quindi nessuna duplicazione), più la configurazione di pytest |
 | `.github/workflows/ci.yml` | CI: installa il pacchetto con `[dev]` e lancia la suite su `windows-latest` (Python 3.12 e 3.13) a ogni push/PR |
+| `BUGS.md` | Storico dei bug dell'audit (B1→B9), tutti risolti: sintomo, causa con righe di codice, prova eseguita, fix applicato e test di regressione |
 
 ## 🧠 Architettura
 
@@ -89,6 +90,7 @@ GUI  →  service.DownloadService  →  engine.YtdlpBackend  →  yt-dlp
 | File / cartella | Descrizione |
 |---|---|
 | `ffmpeg_persistent/` | L'unica installazione FFmpeg usata dal programma (build win64 scaricata da sola se manca/è vecchia): sta in `app_dir()/ffmpeg_persistent`, cioè **accanto all'.exe** nella build e alla root del progetto in sviluppo; è sostituibile a mano e persiste tra gli aggiornamenti |
+| `ffmpeg_persistent/.vdai-managed` | Marker scritto dal programma dopo un download riuscito: certifica che il binario è gestito da lui e solo quello viene sostituito dal check automatico; un FFmpeg messo a mano (senza marker) non viene mai sovrascritto in silenzio |
 | `ffmpeg_settings.txt` | Percorso FFmpeg scelto dall'utente; accanto all'eseguibile nella build, nella working directory in sviluppo |
 | `user_settings.json` | Preferenze della GUI (oggi l'interruttore DNS Google); scrittura atomica `.tmp` + `os.replace` |
 
@@ -98,7 +100,7 @@ GUI  →  service.DownloadService  →  engine.YtdlpBackend  →  yt-dlp
 python -m pytest tests/ -q
 ```
 
-Suite headless (nessuna finestra, nessuna rete reale, yt-dlp simulato): **143 test** su core (profili, opzioni, cookie, naming, classificazione errori), servizio (coda, parallelismo, annullamento, retry), DNS Google (pacchetti sintetici, cache TTL, refcount, scope), config (gerarchia di risoluzione di FFmpeg: exe → file di preferenza → cartella casa → PATH) e collante GUI/core.
+Suite headless (nessuna finestra, nessuna rete reale, yt-dlp simulato) su core (profili, opzioni, cookie, naming, classificazione errori), servizio (coda, parallelismo, annullamento, retry), DNS Google (pacchetti sintetici, cache TTL, refcount, scope), config (gerarchia di risoluzione di FFmpeg: exe → file di preferenza → cartella casa → PATH, check di obsolescenza, cartella sola lettura) e collante GUI/core. Il conteggio NON è duplicato qui (era un numero divergente tra README e CI: bug B9): `python -m pytest tests/ --collect-only -q` lo restituisce in tempo reale.
 
 `addopts`, `testpaths` e `pythonpath` sono già in `pyproject.toml`, quindi anche un semplice `pytest` funziona da qualsiasi cartella. La stessa suite gira automaticamente su CI (`.github/workflows/ci.yml`): `windows-latest` con Python 3.12 e 3.13 a ogni push/PR, installando il pacchetto con `pip install -e .[dev]` (così la build del pacchetto è verificata insieme ai test).
 
@@ -112,6 +114,12 @@ python -m PyInstaller build.spec   # dist/VideoDownloaderAI/VideoDownloaderAI.ex
 ```
 
 La specifica raccoglie il pacchetto, i file dati di `yt-dlp-ejs` (necessari alla challenge anche offline) e la cartella FFmpeg; se `yt-dlp-ejs` non è installato la build avvisa e l'exe scaricherà i componenti da GitHub al primo avvio.
+
+## 🐞 Bug
+
+Tutti i bug dell'audit (B1→B9) sono **risolti** e restano tracciati in [`BUGS.md`](BUGS.md)
+come storico: una voce per bug con sintomo, causa, prova eseguita, fix applicato e test di
+regressione ora presente nella suite — `pytest` non è più verde sopra un bug vivo.
 
 ## 📚 Cronologia
 
