@@ -22,7 +22,7 @@ import customtkinter as ctk
 # ==============================================================================
 # Mai hardcodare la versione altrove (titolo, spec, README): usare
 # config.APP_VERSION. bump_version.py aggiorna questo file e il titolo README.
-APP_VERSION = "1.10.0"
+APP_VERSION = "1.10.1"
 
 # Tema dell'interfaccia (dark/blue, lo stile storico del programma).
 ctk.set_appearance_mode("Dark")

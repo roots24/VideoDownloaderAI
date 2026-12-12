@@ -1,4 +1,4 @@
-# VideoDownloaderAI v1.10.0
+# VideoDownloaderAI v1.10.1
 
 ![Piattaforma](https://img.shields.io/badge/piattaforma-Windows-blue) ![Python](https://img.shields.io/badge/Python-3.10%2B-blue) ![Licenza](https://img.shields.io/badge/licenza-MIT-green)
 
