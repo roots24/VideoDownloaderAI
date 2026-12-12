@@ -28,6 +28,12 @@ class UnknownProfileError(DownloadError):
 _AV1_SAFE = "bestvideo[vcodec^=avc1]+bestaudio[ext=m4a]/best[ext=mp4]/best"
 _BEST = "bestvideo*+bestaudio/best"
 _HEVC_ARGS = ('-c:v', 'libx265', '-crf', '23')
+# B10: il container AVI NON accetta VP9/AV1/Opus (i codec soliti di YouTube).
+# Senza ricodifica esplicita FFmpeg fa `-c copy` e il merge finale fallisce con
+# "Codec ... not supported in container" DOPO aver scaricato tutto: l'utente
+# perde l'intero download. mpeg4 + mp3 sono gli unici codec sempre scrivibili
+# dentro un AVI.
+_AVI_ARGS = ('-c:v', 'mpeg4', '-q:v', '5', '-c:a', 'mp3')
 
 
 def _height_limited(max_height: int) -> str:
@@ -112,7 +118,8 @@ _REGISTRY: tuple[Profile, ...] = (
     _p("Audio", "Solo Audio Qualità Media (MP3 192kbps)", "bestaudio/best",
        audio_codec='mp3', audio_quality='192'),
 
-    _p("Legacy / Altri", "Formato AVI (Compatibilità Vecchia)", _BEST, ext='avi'),
+    _p("Legacy / Altri", "Formato AVI (Compatibilità Vecchia)", _BEST, ext='avi',
+       postprocessor_args=_AVI_ARGS),
     _p("Legacy / Altri", "Formato AV Universal (MP4 Stable)",
        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best", ext='mp4'),
 )

@@ -171,6 +171,24 @@ class DownloadService:
         with self._lock:
             return self._jobs.get(job_id)
 
+    def forget_terminal(self) -> int:
+        """Rimuove dai registri i job gia' conclusi (B11).
+
+        I job terminali resterebbero in `_jobs`/`_futures`/`_notifiers`/
+        `_cancel_events` per tutta la vita del processo (Job, Future, listener
+        e snapshot di progresso al seguito): la GUI con "Svuota conclusi"
+        libera i widget Tk, qui si libera la memoria del core. La deduplica di
+        `submit` ignora gia' i terminali, quindi rimuoverli non cambia la
+        politica della coda. Ritorna quanti job sono stati dimenticati."""
+        with self._lock:
+            conclusi = [jid for jid, job in self._jobs.items() if job.state.terminal]
+            for jid in conclusi:
+                del self._jobs[jid]
+                self._futures.pop(jid, None)
+                self._cancel_events.pop(jid, None)
+                self._notifiers.pop(jid, None)
+        return len(conclusi)
+
     def submit(self, job: Job, listener: JobListener | None = None) -> Job:
         """Accoda un job e restituisce subito l'oggetto (stato QUEUED).
 

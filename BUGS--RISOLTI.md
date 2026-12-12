@@ -1,10 +1,10 @@
 # 🐞 BUGS — registro dei bug da risolvere
 
 Audit manuale dell'8 dicembre 2026 su `video_downloader/`.
-**Stato: B1→B9 tutti risolti** — ogni fix è accompagnato dal test nuovo indicato
+**Stato: B1→B14 tutti risolti** — ogni fix è accompagnato dal test nuovo indicato
 in «Test da aggiungere», ora presente nella suite headless (`pytest` non è più
 verde sopra un bug vivo). Il file resta come storico dei fix e delle prove
-eseguite.
+eseguite. B10→B14 aggiungono un secondo audit successivo sulle stesse aree.
 
 Gravità: 🔴 critico · 🟠 alto (funzione visibile rotta) · 🟡 medio · ⚪ basso (robustezza/doc).
 
@@ -23,9 +23,15 @@ funzione, non solo col numero di riga.
 | [B7](#b7--pop-up-di-errore-ffmpeg-a-ogni-avvio-senza-rete) | 🟡 | `app.py` | Senza rete: finestrella «Errore FFmpeg» a ogni avvio | ✅ risolto |
 | [B8](#b8--righe-della-coda-mai-liberate) | ⚪ | `app.py` | Le righe dei job conclusi restano in memoria per tutta la sessione | ✅ risolto |
 | [B9](#b9--documentazione-divergente-sul-numero-di-test) | ⚪ | `README.md` / `ci.yml` | README dichiara 143 test, la CI 137 | ✅ risolto |
+| [B10](#b10--profilo-avi-rotto-per-i-codec-soliti-di-youtube) | 🟠 | `download/profiles.py` | «Formato AVI» fallisce al merge finale dopo l'intero download | ✅ risolto |
+| [B11](#b11--job-conclusi-mai-liberati-dai-registri-del-servizio) | 🟡 | `download/service.py` | Memoria che cresce senza limite nelle sessioni lunghe | ✅ risolto |
+| [B12](#b12--etichetta-del-motore-sovrascrive-la-riga-ffmpeg--puntini-fissi) | ⚪ | `app.py` | La riga «🎬 FFmpeg:» sparisce; «…» su titoli corti | ✅ risolto |
+| [B13](#b13--dns-google-senza-cache-negativa-lento-su-porta-53-bloccata) | 🟡 | `google_dns.py` | Con DNS Google attivo su rete corporate ~6 s extra per hostname | ✅ risolto |
+| [B14](#b14--la-ci-non-testa-il-python-minimo-dichiarato) | ⚪ | `ci.yml` | `requires-python >=3.10` dichiarato ma la matrice parte da 3.12 | ✅ risolto |
 
 Ordine di risoluzione consigliato: **B1 → B2 → B3 → B7 → B4 → B5 → B6 → B8 → B9**
-(prima ciò che costa banda e può sovrascrivere l'installazione, poi ciò che si vede a schermo).
+(prima ciò che costa banda e può sovrascrivere l'installazione, poi ciò che si vede a schermo);
+secondo audit eseguito e risolto in blocco: **B10 → B14**.
 
 ---
 
@@ -379,6 +385,96 @@ python -m pytest tests/ -q --collect-only 2>&1 | Select-String 'tests collected'
 ```
 
 - [x] `README.md` (sezione «🧪 Test») e `ci.yml:3` allineati (o numeri rimossi da entrambi)
+
+---
+
+## B10 — Profilo AVI rotto per i codec soliti di YouTube
+
+**Gravità:** 🟠 alto · **Dove:** `download/profiles.py`, voce «Formato AVI (Compatibilità Vecchia)»
+
+### Causa
+
+Il profilo usava `_BEST` + `merge_output_format='avi'` **senza ricodifica**: FFmpeg fa
+`-c copy` di VP9/AV1/Opus (i codec consegnati da YouTube) dentro un container AVI che non
+li supporta → «Codec ... not supported in container» al merge finale, dopo aver scaricato
+l'intero video. L'errore non è classificato da `classify()` → messaggio generico.
+
+### Fissaggio
+
+`postprocessor_args=('-c:v','mpeg4','-q:v','5','-c:a','mp3')`: gli unici codec sempre
+scrivibili in AVI. Test: `test_ydl_opts_avi_ricodifica_nei_codec_del_container`.
+
+- [x] Profilo AVI con codec validi per il container — ✅
+
+---
+
+## B11 — Job conclusi mai liberati dai registri del servizio
+
+**Gravità:** 🟡 medio · **Dove:** `download/service.py`, dizionari `_jobs`/`_futures`/`_notifiers`/`_cancel_events`
+
+B8 liberava i widget Tk con «Svuota conclusi», ma il core tratteneva Job, Future, notifier e
+snapshot di progresso per tutta la vita del processo.
+
+### Fissaggio
+
+`DownloadService.forget_terminal()` (deduplica di `submit` già ignora i terminali: nessuna
+semantica cambiata) + chiamata in fondo a `svuota_conclusi`. Test:
+`test_forget_terminal_libera_i_registri_dei_job_conclusi` e versione estesa del test B8.
+
+- [x] Registri del core liberati insieme alle righe Tk — ✅
+
+---
+
+## B12 — Etichetta del motore sovrascrive la riga FFmpeg + puntini fissi
+
+**Gravità:** ⚪ basso · **Dove:** `app.py`, `check_engine_on_startup`/`_riga_stato_ffmpeg`/`on_title`
+
+I due check di avvio scrivono la stessa etichetta con `configure` secchi: se il check FFmpeg
+finisce prima, la sua riga «🎬 FFmpeg:» veniva cancellata da quella del motore. Inoltre
+`on_title` appendeva «…» sempre, anche su titoli corti.
+
+### Fissaggio
+
+L'esito FFmpeg è memorizzato in `_stato_ffmpeg` e ricomposto da `_applica_etichetta_motore`
+in qualunque ordine arrivino i due check; truncation con puntini solo oltre 40 caratteri.
+Test: `test_la_riga_ffmpeg_sopravvive_alletichetta_del_motore`, test titolo esteso.
+
+- [x] Etichetta corretta in entrambi gli ordini di arrivo — ✅
+
+---
+
+## B13 — DNS Google senza cache negativa: lento su porta 53 bloccata
+
+**Gravità:** 🟡 medio · **Dove:** `google_dns.py`, `resolve()`
+
+In cache finivano solo i successi. Su reti con porta 53 bloccata verso 8.8.8.8 — il caso in
+cui il fallback «trasparente» verso il DNS di sistema deve restare indolore — ogni nuovo
+hostname ripagava 2 server × `DOWNLOAD_GOOGLE_DNS_TIMEOUT` (6 s) a ogni risoluzione, a ogni
+tentativo.
+
+### Fissaggio
+
+Voce negativa `((), scadenza)` con TTL 30 s: secondo tentativo sullo stesso nome = zero
+query, si ricade subito sul resolver di sistema. Test:
+`test_resolve_cache_negativa_non_ripaga_i_timeout`. Rimosso anche il codice morto
+`want_canon` (qualsiasi flag non nullo è già delegato sopra, quindi lì è sempre False).
+
+- [x] Cache negativa memoizzata e testata — ✅
+
+---
+
+## B14 — La CI non testa il Python minimo dichiarato
+
+**Gravità:** ⚪ basso · **Dove:** `.github/workflows/ci.yml`, matrice `python-version`
+
+`requires-python = '>=3.10'` e il commento in ci.yml citava «3.10 = minimo dichiarato», ma la
+matrice partiva da 3.12: il supporto del minimo non era mai verificato da nessuno.
+
+### Fissaggio
+
+Matrice `['3.10', '3.12', '3.13']`.
+
+- [x] 3.10 nella matrice CI — ✅
 
 ---
 

@@ -56,7 +56,13 @@ _PATCH_LOCK = threading.Lock()
 _DEPTH = 0                       # refcount degli scope attivi (download paralleli)
 
 _CACHE_LOCK = threading.Lock()
-_CACHE = {}                      # (host minuscolo, qtype) -> (tuple ips, expire monotonic)
+_CACHE = {}                      # (host minuscolo, qtype) -> (tuple ips, expire monotonic);
+                                 # la tupla VUOTA e' una voce negativa memoizzata
+# B13: senza cache negativa, su reti con porta 53 bloccata verso 8.8.8.8 ogni
+# nuovo hostname ripagava l'intero timeout (2 server x DOWNLOAD_GOOGLE_DNS_TIMEOUT)
+# a OGNI risoluzione, ogni tentativo: il fallback "trasparente" costava caro.
+# TTL breve: un ripristino del DNS remoto si vede comunque in fretta.
+_NEGATIVA_TTL = 30.0
 
 # --- Costruzione/parsing pacchetti RFC 1035 -------------------------------
 
@@ -179,6 +185,12 @@ def resolve(name, qtype=_QTYPE_A):
         with _CACHE_LOCK:
             _CACHE[key] = (tuple(ips), now + ttl)
         return list(ips)
+    # Esito negativo (NXDOMAIN, timeout, solo CNAME): memoizzato brevemente come
+    # voce vuota (B13). Il chiamante ricade comunque sul DNS di sistema, ma il
+    # prossimo tentativo sullo STESSO nome non ripaga i timeout del remoto.
+    ttl_neg = min(_NEGATIVA_TTL, float(config.DOWNLOAD_GOOGLE_DNS_CACHE_TTL))
+    with _CACHE_LOCK:
+        _CACHE[key] = ((), now + ttl_neg)
     return []
 
 
@@ -227,7 +239,10 @@ def _resolved_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
         if not ips:                                         # DNS Google ko/vuoto: sistema
             return _ORIGINAL_GETADDRINFO(host, port, family, type, proto, flags)
 
-        want_canon = bool(flags & getattr(socket, 'AI_CANONNAME', 1))
+        # Nessun canonname da compilare: qualunque flags non nullo (AI_CANONNAME
+        # incluso) e' gia' stato delegato al resolver di sistema sopra, quindi
+        # qui i flag sono per definizione zero e il quarto campo del risultato
+        # e' '' esattamente come nell'originale (want_canon era codice morto).
         results, seen = [], set()
         for ip in ips:
             af = socket.AF_INET6 if ':' in ip else socket.AF_INET
@@ -254,7 +269,7 @@ def _resolved_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
                 return _ORIGINAL_GETADDRINFO(host, port, family, type, proto, flags)
             sockaddr = (ip, port) if af == socket.AF_INET else (ip, port, 0, 0)
             for stype, sproto in combos:
-                rec = (af, stype, sproto, host if want_canon else '', sockaddr)
+                rec = (af, stype, sproto, '', sockaddr)
                 if rec not in seen:
                     seen.add(rec)
                     results.append(rec)

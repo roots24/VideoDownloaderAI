@@ -23,7 +23,7 @@ La finestra si crea sotto una root Tk nascosta: chiudendola termina il processo.
 | `video_downloader/google_dns.py` | Risolutore DNS RFC-1035 (8.8.8.8/8.8.4.4), patch `getaddrinfo` refcounted, cache TTL, fallback di sistema |
 | `bump_version.py` | Incremento di versione nel config e nel titolo del README |
 | `pyproject.toml` | Pacchetto del programma: versione e dipendenze sono **dinamiche** (lette da `config.APP_VERSION` e `requirements.txt`, quindi nessuna duplicazione), più la configurazione di pytest |
-| `.github/workflows/ci.yml` | CI: installa il pacchetto con `[dev]` e lancia la suite su `windows-latest` (Python 3.12 e 3.13) a ogni push/PR |
+| `.github/workflows/ci.yml` | CI: installa il pacchetto con `[dev]` e lancia la suite su `windows-latest` (Python 3.10, 3.12 e 3.13 — incluso il minimo dichiarato) a ogni push/PR |
 | `BUGS.md` | Storico dei bug dell'audit (B1→B9), tutti risolti: sintomo, causa con righe di codice, prova eseguita, fix applicato e test di regressione |
 
 ## 🧠 Architettura
@@ -102,7 +102,7 @@ python -m pytest tests/ -q
 
 Suite headless (nessuna finestra, nessuna rete reale, yt-dlp simulato) su core (profili, opzioni, cookie, naming, classificazione errori), servizio (coda, parallelismo, annullamento, retry), DNS Google (pacchetti sintetici, cache TTL, refcount, scope), config (gerarchia di risoluzione di FFmpeg: exe → file di preferenza → cartella casa → PATH, check di obsolescenza, cartella sola lettura) e collante GUI/core. Il conteggio NON è duplicato qui (era un numero divergente tra README e CI: bug B9): `python -m pytest tests/ --collect-only -q` lo restituisce in tempo reale.
 
-`addopts`, `testpaths` e `pythonpath` sono già in `pyproject.toml`, quindi anche un semplice `pytest` funziona da qualsiasi cartella. La stessa suite gira automaticamente su CI (`.github/workflows/ci.yml`): `windows-latest` con Python 3.12 e 3.13 a ogni push/PR, installando il pacchetto con `pip install -e .[dev]` (così la build del pacchetto è verificata insieme ai test).
+`addopts`, `testpaths` e `pythonpath` sono già in `pyproject.toml`, quindi anche un semplice `pytest` funziona da qualsiasi cartella. La stessa suite gira automaticamente su CI (`.github/workflows/ci.yml`): `windows-latest` con Python 3.10, 3.12 e 3.13 (il minimo dichiarato `requires-python` è testato davvero, B14) a ogni push/PR, installando il pacchetto con `pip install -e .[dev]` (così la build del pacchetto è verificata insieme ai test).
 
 ## 📦 Compilazione (.exe)
 

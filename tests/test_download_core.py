@@ -63,6 +63,17 @@ def test_ydl_opts_estensione_di_merge_e_assente_in_qualita_massima():
         .get("Risoluzione", "Qualità Massima (Originale 4K/8K)").ydl_opts()
 
 
+def test_ydl_opts_avi_ricodifica_nei_codec_del_container():
+    """B10: l'AVI non accetta VP9/AV1/Opus (i codec soliti di YouTube): senza
+    ricodifica esplicita il merge finale fallisce DOPO tutto il download con
+    «Codec ... not supported in container», errore per l'utente inspiegabile."""
+    opts = profiles.get("Legacy / Altri",
+                        "Formato AVI (Compatibilità Vecchia)").ydl_opts()
+    assert opts['merge_output_format'] == 'avi'
+    args = opts['postprocessor_args']
+    assert args[:2] == ['-c:v', 'mpeg4'] and args[-2:] == ['-c:a', 'mp3']
+
+
 def test_profili_condivisi_non_mutano_luno_dallaltro():
     """Il preset non deve accumularsi fra due chiamate dello stesso profilo."""
     profilo = profiles.get("Compatibilità (H.264)", "Android (MP4 H.264 - Compatibile)")

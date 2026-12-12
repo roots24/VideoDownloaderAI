@@ -51,7 +51,10 @@ class JobRowListener:
         self._row = job_row
 
     def on_title(self, job, title):
-        testo = (title or 'Video')[:40] + '...'
+        t = title or 'Video'
+        # I puntini di sospensione solo quando c'e' davvero un troncamento:
+        # sui titoli corti erano un artefatto fisso (B12).
+        testo = t if len(t) <= 40 else t[:40] + '...'
         try:
             self._row.after(0, lambda t=testo: setattr(self._row.lbl_name, 'text', t))
         except Exception:
@@ -183,6 +186,9 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
         # Mappa job_id -> riga UI, per l'annullamento mirato
         self._rows = {}
         self._service = None
+        # Esito del check FFmpeg all'avvio, ricomposto nell'etichetta del motore
+        # quando arriva dopo (B12: in ordine inverso veniva sovrascritto).
+        self._stato_ffmpeg = ''
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
         self.setup_ui()
@@ -464,7 +470,12 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
 
     def _riga_stato_ffmpeg(self, messaggio):
         """Aggiunge una riga all'etichetta di stato del motore (l'avvio non
-        interrompe con dialoghi: B7)."""
+        interrompe con dialoghi: B7). Il messaggio viene anche memorizzato:
+        se il check del motore si concludera' dopo, la riga FFmpeg verra'
+        ricomposta da `_applica_etichetta_motore` invece di sparire per
+        sovrascrittura (B12)."""
+        self._stato_ffmpeg = messaggio
+
         def applica():
             try:
                 corrente = str(self.lbl_engine_health.cget("text"))
@@ -489,6 +500,11 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
                 except Exception:
                     pass  # widget gia' distrutto con la finestra
             rimossi += 1
+        if self._service is not None:
+            # B11: liberare anche i registri del core (Job, Future, notifier,
+            # snapshot), non solo i widget Tk: senza questo il servizio
+            # accumula job conclusi per tutta la sessione.
+            self._service.forget_terminal()
         return rimossi
 
     def on_close(self):
@@ -518,9 +534,21 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
             testo = f"✅ Motore YouTube: pronto (JavaScript runtime: {runtime})"
             colore = "#2ecc71"
         try:
-            self.after(0, lambda: self.lbl_engine_health.configure(text=testo, text_color=colore))
+            self.after(0, lambda: self._applica_etichetta_motore(testo, colore))
         except Exception:
             pass  # finestra chiusa durante la verifica
+
+    def _applica_etichetta_motore(self, testo, colore):
+        """Scrive l'etichetta del motore ricomponendo l'eventuale riga FFmpeg
+        gia' arrivata (B12): un `configure` secco del check motore cancellava
+        la riga "🎬 FFmpeg:" quando i due check di avvio finivano in ordine
+        inverso (FFmpeg prima, motore dopo)."""
+        try:
+            if self._stato_ffmpeg:
+                testo = f"{testo}\n🎬 FFmpeg: {self._stato_ffmpeg}"
+            self.lbl_engine_health.configure(text=testo, text_color=colore)
+        except Exception:
+            pass      # finestra chiusa durante la verifica
 
     def check_ffmpeg_on_startup(self):
         """Verifica l'aggiornamento di FFmpeg all'avvio: nessun dialogo, mai —

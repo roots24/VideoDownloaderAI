@@ -153,6 +153,27 @@ def test_playlist_items_e_noplaylist_passano_al_backend(tmp_path):
     svc.shutdown()
 
 
+def test_forget_terminal_libera_i_registri_dei_job_conclusi(tmp_path):
+    """B11: «Svuota conclusi» deve poter liberare anche Job, Future, notifier e
+    cancel-event del servizio, non solo i widget Tk: prima il core accumulava
+    job terminali per tutta la vita del processo."""
+    svc = servizio()
+    a = svc.submit(nuovo_job(tmp_path, url='https://example.com/a'))
+    b = svc.submit(nuovo_job(tmp_path, url='https://example.com/b'))
+    svc.wait(a.id, timeout=10); svc.wait(b.id, timeout=10)
+
+    assert svc.forget_terminal() == 2
+    assert svc.get(a.id) is None and svc.jobs() == []
+
+    # un job ancora attivo (in coda: max_parallel = 2, il terzo non parte) non
+    # viene mai dimenticato
+    c = svc.submit(nuovo_job(tmp_path, url='https://example.com/c'))
+    assert svc.forget_terminal() == 0
+    assert svc.get(c.id) is not None
+    svc.wait(c.id, timeout=10)
+    svc.shutdown()
+
+
 # ----------------------------------------------------------------------
 # Riprovazioni: solo sugli errori transitori
 # ----------------------------------------------------------------------

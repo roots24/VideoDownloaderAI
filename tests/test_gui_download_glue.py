@@ -47,6 +47,10 @@ def test_il_titolo_arriva_troncato_sulla_riga():
     row = FakeRow()
     JobRowListener(row).on_title(None, 'U' * 90)
     assert row.lbl_name.text.startswith('U' * 40) and row.lbl_name.text.endswith('...')
+    # B12: i puntini di sospensione solo con troncamento reale, non sempre
+    corta = FakeRow()
+    JobRowListener(corta).on_title(None, 'Titolo breve')
+    assert corta.lbl_name.text == 'Titolo breve'
 
 
 def test_progresso_e_fase_di_merge():
@@ -420,11 +424,39 @@ def test_svuota_conclusi_rimuove_voce_e_distruge_la_riga():
 
     conclusa, viva = _Riga(), _Riga()
     stati = {'finito': _job_con_stato('COMPLETED'), 'vivo': _job_con_stato('RUNNING')}
-    finestra = types.SimpleNamespace(_rows={'finito': conclusa, 'vivo': viva},
-                                     _service=types.SimpleNamespace(get=stati.get))
+    obliati = []
+    finestra = types.SimpleNamespace(
+        _rows={'finito': conclusa, 'vivo': viva},
+        _service=types.SimpleNamespace(
+            get=stati.get,
+            forget_terminal=lambda: (obliati.append(True), 1)[1]))   # B11
     assert v.YoutubeDownloaderGUI.svuota_conclusi(finestra) == 1
     assert list(finestra._rows) == ['vivo']
     assert conclusa.distrutta and not viva.distrutta
+    assert obliati == [True]   # liberati anche i registri del core, non solo i widget
+
+
+def test_la_riga_ffmpeg_sopravvive_alletichetta_del_motore():
+    """B12: se il check FFmpeg finisce PRIMA di quello del motore, la riga
+    «🎬 FFmpeg:» veniva sovrascritta dalla scrittura finale del motore."""
+    from video_downloader import app as v
+
+    def _finestra(stato_ffmpeg):
+        testi = []
+        f = types.SimpleNamespace(
+            _stato_ffmpeg=stato_ffmpeg,
+            lbl_engine_health=types.SimpleNamespace(
+                configure=lambda **kw: testi.append(kw.get('text', ''))))
+        return f, testi
+
+    f, testi = _finestra('FFmpeg aggiornato correttamente!')
+    v.YoutubeDownloaderGUI._applica_etichetta_motore(
+        f, '✅ Motore YouTube: pronto (JavaScript runtime: deno)', '#2ecc71')
+    assert testi and 'Motore YouTube' in testi[-1] and '🎬 FFmpeg:' in testi[-1]
+
+    f, testi = _finestra('')          # niente riga FFmpeg: etichetta pulita
+    v.YoutubeDownloaderGUI._applica_etichetta_motore(f, '✅ pronto', '#2ecc71')
+    assert testi[-1] == '✅ pronto'
 
 
 def test_annulla_job_su_id_gia_rimosso_dalla_ui_non_solleva():

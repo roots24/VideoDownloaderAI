@@ -261,6 +261,24 @@ def test_resolve_cache_indipendente_per_famiglia(monkeypatch):
     assert google_dns.resolve('cdn.example.com', qtype=28) == []
 
 
+def test_resolve_cache_negativa_non_ripaga_i_timeout(monkeypatch):
+    """B13: su reti con porta 53 bloccata verso 8.8.8.8 ogni nuovo hostname
+    ripagava 2 x timeout a OGNI risoluzione (il fallback «trasparente» costava
+    caro). L'esito negativo ora e' memoizzato con TTL breve."""
+    fake = _install_fake_dns(monkeypatch, [])      # coda vuota: timeout su entrambi
+    assert google_dns.resolve('ko.example.com') == []
+    assert len(fake.sent) == 2                     # interrogati entrambi i server
+    assert google_dns._CACHE[('ko.example.com', 1)][0] == ()   # voce negativa in cache
+
+    assert google_dns.resolve('ko.example.com') == []
+    assert len(fake.sent) == 2                     # secondo giro: zero query nuove
+
+    # voce negativa cancellata: una risposta buona torna a funzionare
+    google_dns.clear_cache()
+    _install_fake_dns(monkeypatch, [_valid_builder])
+    assert google_dns.resolve('ko.example.com') == ['203.0.113.7']
+
+
 # ----------------------------------------------------------------------
 # _resolved_getaddrinfo (fallback e famiglie)
 # ----------------------------------------------------------------------
