@@ -57,6 +57,7 @@ class EngineSettings:
             js_runtime_path=str(g('YOUTUBE_JS_RUNTIME_PATH', '') or ''),
             allow_remote_ejs=bool(g('YOUTUBE_ALLOW_REMOTE_EJS', True)),
             retries=int(g('DOWNLOADER_RETRIES', 10)),
+            socket_timeout=float(g('DOWNLOADER_SOCKET_TIMEOUT', 30.0)),
             verify_tls=not bool(g('DOWNLOAD_NO_CHECK_CERTIFICATE', False)),
             download_archive=g('DOWNLOAD_ARCHIVE_FILE', None) or None,
         )
@@ -222,10 +223,11 @@ class _ProgressBridge:
         if d.get('status') != 'started' or self._job is None:
             return
         job = self._job
-        if job.state is not JobState.RUNNING:
-            return
-        job.state = JobState.PROCESSING
-        self._notifier.state(job, JobState.RUNNING, JobState.PROCESSING)
+        # CAS protetto da lock: PROCESSING solo partendo da RUNNING —
+        # idempotente sui post-processori successivi e inerte se il job è
+        # già terminato (l'hook puo' arrivare dopo un annullamento).
+        if job.set_state(JobState.PROCESSING, only_if=JobState.RUNNING) is not None:
+            self._notifier.state(job, JobState.RUNNING, JobState.PROCESSING)
 
 
 class DownloaderAdapter(yt_dlp.YoutubeDL):

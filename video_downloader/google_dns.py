@@ -31,6 +31,11 @@ Ambito: SOLO durante i download (lo scope e' applicato da DownloadService attorn
 all'esecuzione del backend, e solo se config.DOWNLOAD_GOOGLE_DNS_ENABLED e' vero), non
 globalmente all'applicazione; le altre chiamate di rete fuori dallo scope usano
 il DNS di sistema senza cambiamenti.
+
+Nota: dentro lo scope la patch e' process-wide (sta su `socket.getaddrinfo`, non
+su un singolo socket): anche le chiamate di rete collaterali — check FFmpeg,
+componenti EJS remoti — passano dal resolver Google. E' innocuo: tutte hanno
+il fallback di sistema, e il refcount tiene la patch finché l'ultimo job è attivo.
 """
 import ipaddress
 import random
@@ -63,6 +68,10 @@ _CACHE = {}                      # (host minuscolo, qtype) -> (tuple ips, expire
 # a OGNI risoluzione, ogni tentativo: il fallback "trasparente" costava caro.
 # TTL breve: un ripristino del DNS remoto si vede comunque in fretta.
 _NEGATIVA_TTL = 30.0
+# La cache e' process-wide: senza tetto crescerebbe all'infinito in un processo
+# long-lived. 512 voci coprono una sessione di download anche con playlist
+# grosse; piena, si evicta la voce con la scadenza piu' vicina.
+_CACHE_MAX = 512
 
 # --- Costruzione/parsing pacchetti RFC 1035 -------------------------------
 
@@ -130,35 +139,71 @@ def _parse_response(data, ident, qtype=None):
     return ips, (min(ttls) if ttls else 0), rcode
 
 
+def _udp_exchange(server, packet, timeout_secs):
+    """Scambio UDP verso un server: bytes della risposta o `None` (timeout/rete)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout_secs)
+            sock.sendto(packet, (server, _DNS_PORT))
+            data, _src = sock.recvfrom(4096)
+        return bytes(data)
+    except OSError:
+        return None                    # timeout / rete assente: server successivo
+
+
+def _recv_esatta(sock, n):
+    """Legge esattamente `n` byte (i chunk TCP possono arrivare spezzati)."""
+    chunks = []
+    while n > 0:
+        chunk = sock.recv(min(n, 65536))
+        if not chunk:
+            return None                # connessione chiusa prima del tutto
+        chunks.append(chunk)
+        n -= len(chunk)
+    return b''.join(chunks)
+
+
+def _tcp_exchange(server, packet, timeout_secs):
+    """Query TCP (RFC 7766): prefisso di 2 byte con la lunghezza, poi il
+    pacchetto. Serve per le risposte troncate (bit TC) dell'UDP: senza EDNS0
+    il resolver UDP si ferma a 512 byte e le risposte grandi andrebbero perse."""
+    try:
+        with socket.create_connection((server, _DNS_PORT), timeout=timeout_secs) as sock:
+            sock.sendall(len(packet).to_bytes(2, 'big') + packet)
+            intestazione = _recv_esatta(sock, 2)
+            if intestazione is None:
+                return None
+            return _recv_esatta(sock, int.from_bytes(intestazione, 'big'))
+    except OSError:
+        return None
+
+
 def _query_udp(name, qtype, timeout_secs=None):
     """Query UDP 8.8.8.8/8.8.4.4 (in sequenza, un tentativo per server) -> (ips, ttl, rcode).
-    NXDOMAIN (rcode 3) e' definitivo: si smette subito. Timeout, porta 53 bloccata
-    o risposte non idonee provano il server successivo; esauriti i server, il
-    chiamante ricade sul DNS di sistema (fallback del wrapper getaddrinfo).
+    Risposta troncata (bit TC): si ripete la stessa query su TCP (RFC 7766)
+    prima di passare al server successivo. NXDOMAIN (rcode 3) e' definitivo:
+    si smette subito. Timeout, porta 53 bloccata o risposte non idonee provano
+    il server successivo; esauriti i server, il chiamante ricade sul DNS di
+    sistema (fallback del wrapper getaddrinfo).
     """
     if timeout_secs is None:
         timeout_secs = config.DOWNLOAD_GOOGLE_DNS_TIMEOUT
     ident = random.randrange(0x10000)
     packet = _build_query(name, qtype, ident)
     for server in config.DOWNLOAD_GOOGLE_DNS_SERVERS:
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-                sock.settimeout(timeout_secs)
-                sock.sendto(packet, (server, _DNS_PORT))
-                data, _src = sock.recvfrom(4096)
-            data = bytes(data)
-            if len(data) < 12:
+        data = _udp_exchange(server, packet, timeout_secs)
+        if data is None or len(data) < 12:
+            continue
+        if data[2] & 0x02:             # bit TC: troncata (servirebbe TCP)
+            data = _tcp_exchange(server, packet, timeout_secs)
+            if data is None or len(data) < 12:
                 continue
-            if data[2] & 0x02:         # bit TC: risposta troncata (servirebbe TCP)
-                continue
-            ips, ttl, rcode = _parse_response(data, ident, qtype)
-            if rcode == 3:             # NXDOMAIN: l'host non esiste (definitivo)
-                return [], 0, rcode
-            if ips:
-                return ips, ttl, rcode
-            # rcode 0 senza record puntati (es. solo CNAME senza A): server successivo
-        except OSError:
-            continue                   # timeout / rete assente: server successivo
+        ips, ttl, rcode = _parse_response(data, ident, qtype)
+        if rcode == 3:                 # NXDOMAIN: l'host non esiste (definitivo)
+            return [], 0, rcode
+        if ips:
+            return ips, ttl, rcode
+        # rcode 0 senza record puntati (es. solo CNAME senza A): server successivo
     return [], 0, 0
 
 
@@ -182,16 +227,28 @@ def resolve(name, qtype=_QTYPE_A):
     if ips:
         ttl = config.DOWNLOAD_GOOGLE_DNS_CACHE_TTL if not ttl else int(ttl)
         ttl = max(30, min(ttl, config.DOWNLOAD_GOOGLE_DNS_CACHE_TTL))
-        with _CACHE_LOCK:
-            _CACHE[key] = (tuple(ips), now + ttl)
+        _cache_put(key, ips, ttl)
         return list(ips)
     # Esito negativo (NXDOMAIN, timeout, solo CNAME): memoizzato brevemente come
     # voce vuota (B13). Il chiamante ricade comunque sul DNS di sistema, ma il
     # prossimo tentativo sullo STESSO nome non ripaga i timeout del remoto.
     ttl_neg = min(_NEGATIVA_TTL, float(config.DOWNLOAD_GOOGLE_DNS_CACHE_TTL))
-    with _CACHE_LOCK:
-        _CACHE[key] = ((), now + ttl_neg)
+    _cache_put(key, (), ttl_neg)
     return []
+
+
+def _cache_put(key, ips, ttl):
+    """Inserisce in cache rispettando `_CACHE_MAX`: prima si scartano le voci
+    scadute, poi si evicta quella con la scadenza piu' vicina."""
+    adesso = time.monotonic()
+    with _CACHE_LOCK:
+        if len(_CACHE) >= _CACHE_MAX:
+            for k in [k for k, (_, exp) in _CACHE.items() if exp <= adesso]:
+                del _CACHE[k]
+            while len(_CACHE) >= _CACHE_MAX:
+                piu_vecchia = min(_CACHE, key=lambda k: _CACHE[k][1])
+                del _CACHE[piu_vecchia]
+        _CACHE[key] = (tuple(ips), adesso + ttl)
 
 
 def clear_cache():

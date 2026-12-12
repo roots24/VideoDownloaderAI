@@ -7,6 +7,8 @@ cambiarlo. Le due cartelle erano entrambe presenti con due build diverse di FFmp
 """
 import importlib
 import io
+import logging
+import logging.handlers
 import os
 import sys
 import types
@@ -210,9 +212,85 @@ def test_cartella_casa_sola_lettura_non_blocca_l_import(monkeypatch, tmp_path):
         importlib.reload(config)               # stato reale ripristinato
 
 
+# ----------------------------------------------------------------------
+# Scritture atomiche, zip-slip e logging (audit dei difetti residui)
+# ----------------------------------------------------------------------
+
+def test_save_ffmpeg_install_dir_atomico(tmp_path, monkeypatch):
+    """Scrittura su .tmp + os.replace: un processo morto a meta' scrittura non
+    deve lasciare un file di preferenze troncato (come per user_settings)."""
+    preferenze = tmp_path / 'ffmpeg_settings.txt'
+    monkeypatch.setattr(config, '_settings_path', lambda: str(preferenze))
+    destinazione = str(tmp_path / 'ffmpeg_persistent')
+    config.save_ffmpeg_install_dir(destinazione)
+    assert preferenze.read_text(encoding='utf-8') == destinazione
+    assert not (tmp_path / 'ffmpeg_settings.txt.tmp').exists()
+
+
+def test_member_sicuro_rifiuta_assoluti_e_parentesi():
+    """Zip-slip: un membro dell'archivio FFmpeg va estratto solo se resta
+    dentro la cartella di destinazione."""
+    assert config._member_sicuro('bin/ffmpeg.exe')
+    assert config._member_sicuro('bin\\ffmpeg.exe')
+    assert not config._member_sicuro('../evil.exe')
+    assert not config._member_sicuro('..\\evil.exe')
+    assert not config._member_sicuro('/evil.exe')
+    assert not config._member_sicuro('C:\\evil.exe')
+
+
+def test_zip_con_percorsi_maligni_restano_dentro_la_cartella(win32, tmp_path, monkeypatch):
+    """Il download FFmpeg estrae membro per membro scartando i percorsi che
+    escono dalla cartella: `../evil.exe` non deve mai materializzarsi."""
+    installazione = tmp_path / 'ffmpeg_persistent'
+    installazione.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, 'set_ffmpeg_bin', lambda percorso: None)
+    monkeypatch.setattr(config, '_settings_path',
+                        lambda: str(tmp_path / 'ffmpeg_settings.txt'))
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as zf:
+        zf.writestr('ffmpeg-master-win64/bin/ffmpeg.exe', 'binario nuovo')
+        zf.writestr('../evil.exe', 'zingara')
+    monkeypatch.setattr('urllib.request.urlopen',
+                        lambda url, timeout=None: io.BytesIO(buffer.getvalue()))
+
+    successo, messaggio, genere = config.check_and_update_ffmpeg(
+        custom_install_dir=str(installazione))
+    assert genere == 'updated'
+    assert (installazione / 'ffmpeg.exe').exists()
+    assert not (tmp_path / 'evil.exe').exists()
+
+
+def test_setup_logging_crea_file_rotante_e_non_duplica_handler(tmp_path, monkeypatch):
+    """I moduli loggavano senza handler: nell'exe windowed i log non arrivavano
+    da nessuna parte. setup_logging() installa un RotatingFileHandler nella
+    cartella casa ed e' idempotente."""
+    monkeypatch.setattr(config, 'app_dir', lambda: str(tmp_path))
+    root = logging.getLogger()
+    handler_prima = list(root.handlers)
+    try:
+        percorso = config.setup_logging()
+        assert percorso == str(tmp_path / 'videodownloader.log')
+        assert (tmp_path / 'videodownloader.log').exists()
+        rotanti = [h for h in root.handlers
+                   if isinstance(h, logging.handlers.RotatingFileHandler)]
+        assert len(rotanti) == 1
+        config.setup_logging()          # seconda chiamata: non duplica
+        rotanti = [h for h in root.handlers
+                   if isinstance(h, logging.handlers.RotatingFileHandler)]
+        assert len(rotanti) == 1
+    finally:
+        for h in root.handlers:
+            if h not in handler_prima:
+                h.close()
+                root.removeHandler(h)
+
+
 def test_import_non_scrive_fuori_dalla_cartella_casa(monkeypatch, tmp_path):
     """L'unico effetto sul filesystem dell'import e' la creazione di
-    `ffmpeg_persistent/` dentro `app_dir()`: nessun'altra cartella toccata."""
+    `ffmpeg_persistent/` dentro `app_dir()`: nessun'altra cartella toccata.
+    (Tema ctk e timeout socket sono side-effect di `app.py`, non di config.)"""
     cartelle = []
     reale = os.makedirs
 

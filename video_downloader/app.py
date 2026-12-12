@@ -14,7 +14,9 @@ Il core di download è il sottopacchetto `video_downloader/download/`
 verso la config del programma (`video_downloader/config.py`) e `google_dns.py`.
 """
 import argparse
+import logging
 import os
+import socket
 import threading
 import customtkinter as ctk
 from tkinter import filedialog, messagebox
@@ -24,6 +26,14 @@ from video_downloader import google_dns
 from video_downloader.download import DownloadService, Job, JobState, profiles
 from video_downloader.download.engine import EngineSettings, diagnose, detect_js_runtimes
 from video_downloader.download.urls import is_valid_url
+
+# Tema dell'interfaccia e timeout socket di processo: erano side-effect
+# all'import di config.py, che pero' il core e i test importano headless (e
+# google_dns.py lo importa per le costanti). Qui, dove nasce davvero il
+# processo dell'app, i side-effect stanno dove appartengono.
+ctk.set_appearance_mode("Dark")
+ctk.set_default_color_theme("blue")
+socket.setdefaulttimeout(config.DOWNLOADER_SOCKET_TIMEOUT)
 
 # Titolo unico del downloader (finestra + header): la versione arriva SEMPRE
 # da config.APP_VERSION (fonte unica: prima era hardcode "v1.9.1" e divergeva)
@@ -586,6 +596,9 @@ def run_standalone(argv=None):
                         help='avvia subito il download dell\'URL precaricato')
     args = parser.parse_args(argv)
 
+    config.setup_logging()
+    logging.getLogger(__name__).info("avvio VideoDownloaderAI v%s", config.APP_VERSION)
+
     root = ctk.CTk()          # radice nascosta: la finestra visibile è il Toplevel
     root.withdraw()
     win = YoutubeDownloaderGUI(prefill_url=args.url, prefill_folder=args.folder)
@@ -604,6 +617,28 @@ def run_standalone(argv=None):
         win.after(300, win.start_download)
 
     root.mainloop()
+    _attendi_worker()
+
+
+def _attendi_worker(timeout: float = 5.0) -> None:
+    """Dopo la chiusura della finestra: i worker del pool non sono daemon e
+    l'atexit di ThreadPoolExecutor li attende prima di lasciare il processo.
+
+    `on_close` ha gia' chiesto l'annullamento a tutto (cancellazione
+    cooperativa: il job si ferma all'hook successivo), quindi di norma i thread
+    muoiono in fretta; ma un chunk appeso puo' trattenere l'uscita fino al
+    socket timeout (30 s). Si da' loro un margine breve, e chi resiste viene
+    lasciato uscire dal processo — il log e' flushed prima di `os._exit`."""
+    worker = [t for t in threading.enumerate() if t.name.startswith('dl')]
+    for t in worker:
+        t.join(timeout=timeout)
+    appesi = [t for t in worker if t.is_alive()]
+    if appesi:
+        logging.getLogger(__name__).warning(
+            "%d worker di download ancora attivi alla chiusura: uscita del processo",
+            len(appesi))
+        logging.shutdown()      # flush del FileHandler prima di os._exit
+        os._exit(0)
 
 
 if __name__ == '__main__':

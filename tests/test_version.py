@@ -93,3 +93,23 @@ def test_app_importabile_senza_gui():
     from video_downloader import app
     assert not hasattr(app, '_DOWNLOAD_SEMAPHORE')
     assert hasattr(app, 'DownloadJobRow')
+
+
+# ----------------------------------------------------------------------
+# Coerenza della documentazione: il README linka il registro bugs con il
+# nome giusto (era `BUGS.md`, il file si chiama `BUGS--RISOLTI.md`: link
+# rotto) e il registro copre i bug che il README dichiara risolti
+# ----------------------------------------------------------------------
+
+def test_readme_linka_il_registro_bugs_esistente():
+    readme = (bump_version.ROOT / 'README.md').read_text(encoding='utf-8')
+    assert '](BUGS--RISOLTI.md)' in readme, 'il README deve linkare BUGS--RISOLTI.md'
+    assert (bump_version.ROOT / 'BUGS--RISOLTI.md').exists()
+
+
+def test_registro_bugs_copre_tutti_i_bug_dichiarati():
+    """Il README dichiara B1->B14 risolti: il registro deve avere una sezione
+    per ciascuno (un numero dichiarato senza sezione e' una promessa rotta)."""
+    registro = (bump_version.ROOT / 'BUGS--RISOLTI.md').read_text(encoding='utf-8')
+    for n in range(1, 15):
+        assert f'## B{n} ' in registro, f'sezione B{n} mancante nel registro'

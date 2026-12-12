@@ -20,6 +20,7 @@ Copertura:
 import ipaddress
 import socket
 import threading
+import time
 import types
 
 import pytest
@@ -102,6 +103,12 @@ class _FakeModuleSocket:
         return builder(ident), ('8.8.8.8', 53)
 
 
+def _tcp_non_disponibile(*args, **kwargs):
+    """Default del fake: il retry TCP (RFC 7766) sulle risposte troncate trova
+    la porta 53/TCP chiusa e si passa al server successivo."""
+    raise OSError("TCP non disponibile (simulato)")
+
+
 def _install_fake_dns(monkeypatch, builders):
     """Attiva il socket finto con una coda di builder (pkt o exception per server).
     I builder ricevono l'ident della query effettiva (la verifica anti-spoofing
@@ -111,7 +118,8 @@ def _install_fake_dns(monkeypatch, builders):
     _FakeModuleSocket.last = None
     _FakeModuleSocket.queue = list(builders)
     fake = types.SimpleNamespace(AF_INET=socket.AF_INET, SOCK_DGRAM=socket.SOCK_DGRAM,
-                                 timeout=socket.timeout, socket=_FakeModuleSocket)
+                                 timeout=socket.timeout, socket=_FakeModuleSocket,
+                                 create_connection=_tcp_non_disponibile)
     monkeypatch.setattr(google_dns, 'socket', fake)
     return _FakeModuleSocket
 
@@ -187,6 +195,8 @@ def test_parse_response_malformato():
 # ----------------------------------------------------------------------
 
 def test_query_udp_tc_passa_al_server_successivo(monkeypatch):
+    """TC sul server 1: il retry TCP (RFC 7766) trova la porta chiusa (fake di
+    default) e si passa al server successivo, come prima del retry TCP."""
     sock = _install_fake_dns(monkeypatch, [
         lambda ident: _dns_resp(ident, tc=True, entries=()),   # server 1: troncato
         _valid_builder,                                        # server 2: A record
@@ -194,6 +204,46 @@ def test_query_udp_tc_passa_al_server_successivo(monkeypatch):
     ips, ttl, rcode = google_dns._query_udp('cdn.example.com', 1)
     assert (ips, ttl, rcode) == (['203.0.113.7'], 120, 0)
     assert [addr for _p, addr in sock.sent] == [('8.8.8.8', 53), ('8.8.4.4', 53)]
+
+
+def test_query_udp_tc_riprova_su_tcp_stesso_server(monkeypatch):
+    """TC sul server 1 e TCP disponibile: la stessa query viene ripetuta su
+    TCP e la risposta completa arriva DALLO STESSO server (un solo UDP)."""
+    ident_holder = {}
+
+    def udp_builder(ident):
+        ident_holder['id'] = ident
+        return _dns_resp(ident, tc=True, entries=())     # server 1: troncato
+
+    sock = _install_fake_dns(monkeypatch, [udp_builder])
+
+    class _TcpFinto:
+        def __init__(self, packet):
+            # RFC 7766: prefisso di 2 byte con la lunghezza, poi il pacchetto
+            self._buf = len(packet).to_bytes(2, 'big') + packet
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def sendall(self, data):
+            pass
+
+        def recv(self, n):
+            chunk = self._buf[:n]
+            self._buf = self._buf[n:]
+            return chunk
+
+    def create_connection(addr, timeout=None):
+        return _TcpFinto(_dns_resp(ident_holder['id']))
+
+    monkeypatch.setattr(google_dns.socket, 'create_connection', create_connection)
+
+    ips, ttl, rcode = google_dns._query_udp('cdn.example.com', 1)
+    assert (ips, ttl, rcode) == (['203.0.113.7'], 120, 0)
+    assert [addr for _p, addr in sock.sent] == [('8.8.8.8', 53)]
 
 
 def test_query_udp_nxdomain_fermata_immediata(monkeypatch):
@@ -259,6 +309,20 @@ def test_resolve_cache_indipendente_per_famiglia(monkeypatch):
     assert calls == [1]
     # AAAA non e' in cache (chiave distinta): andrebbe in query; senza risposte -> []
     assert google_dns.resolve('cdn.example.com', qtype=28) == []
+
+
+def test_cache_limitata_evicta_le_voci_piu_vecchie():
+    """La cache e' process-wide: senza tetto crescerebbe all'infinito in un
+    processo long-lived. Piena, la nuova voce entra scartando la piu' vecchia."""
+    google_dns.clear_cache()
+    adesso = time.monotonic()
+    for i in range(google_dns._CACHE_MAX):
+        google_dns._cache_put((f'host{i}.example.com', 1), ('1.2.3.4',), adesso + 100 + i)
+    google_dns._cache_put(('nuova.example.com', 1), ('5.6.7.8',), adesso + 200)
+    assert len(google_dns._CACHE) <= google_dns._CACHE_MAX
+    assert ('nuova.example.com', 1) in google_dns._CACHE
+    assert ('host0.example.com', 1) not in google_dns._CACHE   # la piu' vecchia
+    google_dns.clear_cache()
 
 
 def test_resolve_cache_negativa_non_ripaga_i_timeout(monkeypatch):

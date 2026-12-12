@@ -3,35 +3,30 @@
 Questo modulo contiene SOLO cio' che serve all'app (`app.py`, `google_dns.py`
 e il core `video_downloader/download/`). Il programma e' autonomo: nessun
 import verso altre applicazioni, nessun file di dati condiviso con esse.
+
+Nessun side-effect all'import (il modulo viene importato anche dal core e dai
+test, headless): il tema dell'interfaccia e il timeout socket di processo
+stanno in `app.py`, dove nasce davvero il processo dell'app; il logging si
+attiva con `setup_logging()` dall'entry point.
 """
 import json
+import logging
+import logging.handlers
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
 import urllib.request
 import zipfile
 
-import customtkinter as ctk
-
 # ==============================================================================
 # VERSIONE (fonte unica di verita' del programma)
 # ==============================================================================
 # Mai hardcodare la versione altrove (titolo, spec, README): usare
 # config.APP_VERSION. bump_version.py aggiorna questo file e il titolo README.
-APP_VERSION = "1.10.1"
-
-# Tema dell'interfaccia (dark/blue, lo stile storico del programma).
-ctk.set_appearance_mode("Dark")
-ctk.set_default_color_theme("blue")
-
-# Timeout di default a livello socket per il processo del programma: nessuna
-# chiamata di rete puo' restare appesa per sempre.
-socket.setdefaulttimeout(30.0)
-
+APP_VERSION = "1.11.0"
 # ==============================================================================
 # FFmpeg (risoluzione del binario + auto-aggiornamento)
 # ==============================================================================
@@ -122,11 +117,26 @@ def get_ffmpeg_install_dir():
 
 
 def save_ffmpeg_install_dir(path):
-    """Salva la directory di installazione preferita per FFmpeg."""
+    """Salva la directory di installazione preferita per FFmpeg.
+
+    Scrittura su file temporaneo + `os.replace` (la stessa delle preferenze
+    utente): un processo morto a meta' scrittura non deve lasciare un file di
+    preferenze troncato accanto a quello buono."""
     settings_file = _settings_path()
-    os.makedirs(os.path.dirname(settings_file), exist_ok=True)
-    with open(settings_file, "w") as f:
-        f.write(path)
+    cartella = os.path.dirname(settings_file)
+    if cartella:
+        os.makedirs(cartella, exist_ok=True)
+    temporaneo = settings_file + '.tmp'
+    try:
+        with open(temporaneo, 'w', encoding='utf-8') as f:
+            f.write(path)
+        os.replace(temporaneo, settings_file)
+    except OSError:
+        try:
+            os.remove(temporaneo)      # niente file parziale accanto a quello buono
+        except OSError:
+            pass
+        raise
 
 
 # Anno minimo di build accettato dal check di obsolescenza FFmpeg. L'anno va
@@ -141,6 +151,19 @@ FFMPEG_MIN_BUILD_YEAR = 2024
 # README promette "sostituibile a mano e persiste tra gli aggiornamenti" — non
 # viene mai sovrascritto in silenzio (bug B1).
 FFMPEG_MANAGED_MARKER = '.vdai-managed'
+
+
+def _member_sicuro(nome: str) -> bool:
+    """Un membro dell'archivio FFmpeg va estratto solo se resta dentro la
+    cartella di destinazione: percorsi assoluti (anche root-relative come
+    `/evil.exe`, che su Windows `isabs` non riconosce per mancanza di drive),
+    drive letter e componenti `..` (zip-slip) vengono saltati. La sorgente e'
+    fidata (release BtbN) ma l'archivio e' un file scaricato da rete: la
+    verifica costa una riga."""
+    normalizzato = os.path.normpath(nome.replace('/', os.sep))
+    parti = normalizzato.split(os.sep)
+    return (not os.path.isabs(normalizzato)
+            and parti[0] not in ('', '..', ':'))
 
 
 def _ffmpeg_build_is_old(stdout) -> bool:
@@ -218,7 +241,9 @@ def check_and_update_ffmpeg(custom_install_dir=None, *, force=False):
             with urllib.request.urlopen(url, timeout=120) as resp, open(filename, 'wb') as out:
                 shutil.copyfileobj(resp, out)
             with zipfile.ZipFile(filename, 'r') as zip_ref:
-                zip_ref.extractall(temp_folder)
+                for membro in zip_ref.namelist():
+                    if _member_sicuro(membro):
+                        zip_ref.extract(membro, temp_folder)
             for root, dirs, files in os.walk(temp_folder):
                 if 'ffmpeg.exe' in files:
                     for f in os.listdir(root):
@@ -254,6 +279,46 @@ def check_and_update_ffmpeg(custom_install_dir=None, *, force=False):
 FFMPEG_BIN = get_ffmpeg_path()
 if os.path.basename(str(FFMPEG_BIN)) == 'ffmpeg.exe' and os.path.exists(FFMPEG_BIN):
     os.environ['PATH'] = os.path.dirname(FFMPEG_BIN) + os.pathsep + os.environ.get('PATH', '')
+
+# ==============================================================================
+# LOG (file rotante nella cartella casa del programma)
+# ==============================================================================
+# Tutti i moduli usano logging.getLogger(...) ma nessuno configurava un handler:
+# nell'exe windowed (console=False) i log non arrivavano da nessuna parte, e le
+# diagnosi che `errors.py` produce (retry, cookie, fallimenti, DNS) erano
+# visibili solo a chi apriva un terminale. `setup_logging()` va chiamata una
+# volta dall'entry point (`app.run_standalone`), non all'import.
+
+LOG_FILENAME = 'videodownloader.log'
+LOG_MAX_BYTES = 1_000_000          # 1 MB per file
+LOG_BACKUP_COUNT = 3               # .1 .2 .3: massimo 4 MB totali
+
+
+def setup_logging(level=logging.INFO) -> str:
+    """Attiva il logging su file rotante e restituisce il percorso del log.
+
+    Idempotente: se il RotatingFileHandler del log del programma e' gia'
+    installato (chiamata ripetuta) non viene duplicato. Se la cartella non e'
+    scrivibile il logging resta disattivato senza far cadere l'avvio (stessa
+    filosofia del fallback FFmpeg di B4)."""
+    percorso = os.path.join(app_dir(), LOG_FILENAME)
+    root = logging.getLogger()
+    for handler in root.handlers:
+        if (isinstance(handler, logging.handlers.RotatingFileHandler)
+                and os.path.abspath(handler.baseFilename) == os.path.abspath(percorso)):
+            return percorso
+    try:
+        handler = logging.handlers.RotatingFileHandler(
+            percorso, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUP_COUNT,
+            encoding='utf-8')
+    except OSError:
+        handler = None
+    if handler is not None:
+        handler.setFormatter(logging.Formatter(
+            '%(asctime)s %(levelname)-7s %(name)s: %(message)s'))
+        root.addHandler(handler)
+    root.setLevel(level)
+    return percorso
 
 # ==============================================================================
 # PREFERENZE UTENTE PERSISTENTI (JSON)
@@ -347,6 +412,10 @@ YOUTUBE_ALLOW_REMOTE_EJS = True
 # Retry yt-dlp su un singolo chunk fallito (trasporto): e' il contatore interno di
 # yt-dlp, non c'entra con le riprovazioni dell'intero job.
 DOWNLOADER_RETRIES = 10
+# Timeout socket di yt-dlp per singola operazione di rete (connessione, chunk).
+# Lo stesso valore diventa il default di processo (socket.setdefaulttimeout) in
+# app.py: nessuna chiamata di rete puo' restare appesa per sempre.
+DOWNLOADER_SOCKET_TIMEOUT = 30.0
 # Riprovazioni dell'INTERO job, solo per errori transitori (rete/DNS/429) con
 # backoff esponenziale. Gli errori strutturali (formato inesistente, video privato,
 # motore senza runtime JS) non vengono mai ritentati: prima il `retries=10` di

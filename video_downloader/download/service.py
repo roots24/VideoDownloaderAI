@@ -67,6 +67,12 @@ class Job:
     playlist_items: str | None = None
     noplaylist: bool = False
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    # Gli stati si scrivono da piu' punti (il servizio, gli hook del motore) e
+    # non tutti passano dal lock del servizio: un lock per job rende ogni
+    # transizione atomica. `set_state`/`close_state` sono gli unici modi
+    # legittimi di cambiare lo stato dopo la creazione.
+    _state_lock: threading.Lock = field(default_factory=threading.Lock,
+                                        repr=False, compare=False)
 
     state: JobState = JobState.QUEUED
     progress: ProgressSnapshot | None = None
@@ -87,6 +93,31 @@ class Job:
         if self.started_at is None:
             return None
         return (self.finished_at or time.time()) - self.started_at
+
+    # ------------------------------------------------------------------ stato
+
+    def set_state(self, nuovo: JobState, *, only_if: JobState | None = None) -> JobState | None:
+        """Transizione protetta da lock. Con `only_if` vale come CAS: applica
+        solo se lo stato corrente e' quello atteso (es. PROCESSING solo da
+        RUNNING). Ritorna lo stato PRECEDENTE se la transizione e' avvenuta,
+        `None` se il CAS non e' soddisfatto."""
+        with self._state_lock:
+            if only_if is not None and self.state is not only_if:
+                return None
+            precedente = self.state
+            self.state = nuovo
+            return precedente
+
+    def close_state(self, nuovo: JobState) -> tuple[bool, JobState]:
+        """Transizione terminale idempotente: se il job e' gia' concluso lo
+        stato viene conservato (un doppio close non deve resuscitare il job
+        ne' mentire al listener). Ritorna `(transito_avvenuto, precedente)`."""
+        with self._state_lock:
+            if self.state.terminal:
+                return False, self.state
+            precedente = self.state
+            self.state = nuovo
+            return True, precedente
 
 
 class DownloadService:
@@ -237,12 +268,10 @@ class DownloadService:
         # chiudiamo qui, altrimenti resterebbe "queued" per sempre
         if futuro is not None and futuro.cancel():
             with self._lock:
-                era_in_coda = job.state is JobState.QUEUED
-                if era_in_coda:
-                    job.state = JobState.CANCELLED
                 job.finished_at = time.time()
+                transitato, _precedente = job.close_state(JobState.CANCELLED)
                 notifier = self._notifiers.get(job_id)
-            if era_in_coda and notifier is not None:
+            if transitato and notifier is not None:
                 notifier.state(job, JobState.QUEUED, JobState.CANCELLED)
             return True
 
@@ -284,13 +313,12 @@ class DownloadService:
         with self._lock:
             cancel_event = self._cancel_events[job.id]
             job.started_at = time.time()
-            precedente = job.state
 
         if cancel_event.is_set():
             self._chiudi(job, notifier, JobState.CANCELLED)
             return
 
-        job.state = JobState.RUNNING
+        precedente = job.set_state(JobState.RUNNING)
         notifier.state(job, precedente, JobState.RUNNING)
 
         try:
@@ -390,13 +418,13 @@ class DownloadService:
         """Transizione terminale idempotente.
 
         `da` è dedotto dallo stato corrente quando non specificato: con
-        `PROCESSING` in mezzo, un valore fisso 'running' mentirebbe al listener."""
+        `PROCESSING` in mezzo, un valore fisso 'running' mentirebbe al listener.
+        L'idempotenza e' di `Job.close_state`: un job gia' concluso conserva
+        il suo stato e il listener non viene avvisato due volte."""
         with self._lock:
             job.finished_at = time.time()
-            precedente = job.state
-            se_non_era_gia = not precedente.terminal
-            job.state = a if se_non_era_gia else precedente
-        if se_non_era_gia:
+        transitato, precedente = job.close_state(a)
+        if transitato:
             notifier.state(job, da or precedente, a)
             log.info("job %s concluso: %s", job.id, a.value)
 

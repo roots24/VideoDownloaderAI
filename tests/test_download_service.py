@@ -676,6 +676,40 @@ def test_la_chiusura_riporta_lo_stato_precedente_reale(tmp_path):
 
 
 # ----------------------------------------------------------------------
+# Job: transizioni di stato protette da lock (scritte da servizio e hook)
+# ----------------------------------------------------------------------
+
+def test_job_set_state_restituisce_il_precedente(tmp_path):
+    job = nuovo_job(tmp_path)
+    assert job.set_state(JobState.RUNNING) is JobState.QUEUED
+    assert job.state is JobState.RUNNING
+
+
+def test_job_set_state_only_if_vale_come_cas(tmp_path):
+    """PROCESSING si applica solo partendo da RUNNING: idempotente sui
+    post-processori successivi, inerte su un job gia' terminato."""
+    job = nuovo_job(tmp_path)
+    job.set_state(JobState.RUNNING)
+    assert job.set_state(JobState.PROCESSING, only_if=JobState.RUNNING) is JobState.RUNNING
+    assert job.set_state(JobState.PROCESSING, only_if=JobState.RUNNING) is None
+    job.close_state(JobState.COMPLETED)
+    assert job.set_state(JobState.RUNNING, only_if=JobState.QUEUED) is None
+    assert job.state is JobState.COMPLETED
+
+
+def test_job_close_state_idempotente(tmp_path):
+    """Un doppio close non deve resuscitare il job ne' mentire al listener."""
+    job = nuovo_job(tmp_path)
+    job.set_state(JobState.RUNNING)
+    job.set_state(JobState.PROCESSING)
+    transitato, precedente = job.close_state(JobState.COMPLETED)
+    assert transitato and precedente is JobState.PROCESSING
+    transitato, precedente = job.close_state(JobState.FAILED)
+    assert not transitato and precedente is JobState.COMPLETED
+    assert job.state is JobState.COMPLETED
+
+
+# ----------------------------------------------------------------------
 # YtdlpBackend con adapter finto: orchestrazione e traduzione errori
 # ----------------------------------------------------------------------
 

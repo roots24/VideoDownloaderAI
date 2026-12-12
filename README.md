@@ -1,4 +1,4 @@
-# VideoDownloaderAI v1.10.1
+# VideoDownloaderAI v1.11.0
 
 ![Piattaforma](https://img.shields.io/badge/piattaforma-Windows-blue) ![Python](https://img.shields.io/badge/Python-3.10%2B-blue) ![Licenza](https://img.shields.io/badge/licenza-MIT-green)
 
@@ -17,14 +17,14 @@ La finestra si crea sotto una root Tk nascosta: chiudendola termina il processo.
 
 | File / cartella | Descrizione |
 |---|---|
-| `video_downloader/app.py` | Interfaccia: coda, righe job, annullamento, interruttore DNS, diagnosi motore; `run_standalone()` è l'entry point |
-| `video_downloader/config.py` | Configurazione autonoma: tema ctk, timeout socket, FFmpeg, preferenze utente, costanti del motore |
+| `video_downloader/app.py` | Interfaccia: coda, righe job, annullamento, interruttore DNS, diagnosi motore; tema e timeout di processo; `run_standalone()` è l'entry point (attiva il logging e attende i worker alla chiusura) |
+| `video_downloader/config.py` | Configurazione autonoma: FFmpeg (risoluzione + auto-aggiornamento), logging, preferenze utente, costanti del motore — nessun side-effect all'import |
 | `video_downloader/download/` | Core indipendente dalla GUI (`service`, `engine`, `profiles`, `errors`, `events`, `urls`) |
 | `video_downloader/google_dns.py` | Risolutore DNS RFC-1035 (8.8.8.8/8.8.4.4), patch `getaddrinfo` refcounted, cache TTL, fallback di sistema |
 | `bump_version.py` | Incremento di versione nel config e nel titolo del README |
 | `pyproject.toml` | Pacchetto del programma: versione e dipendenze sono **dinamiche** (lette da `config.APP_VERSION` e `requirements.txt`, quindi nessuna duplicazione), più la configurazione di pytest |
 | `.github/workflows/ci.yml` | CI: installa il pacchetto con `[dev]` e lancia la suite su `windows-latest` (Python 3.10, 3.12 e 3.13 — incluso il minimo dichiarato) a ogni push/PR |
-| `BUGS.md` | Storico dei bug dell'audit (B1→B9), tutti risolti: sintomo, causa con righe di codice, prova eseguita, fix applicato e test di regressione |
+| `BUGS--RISOLTI.md` | Storico dei bug dell'audit (B1→B14), tutti risolti: sintomo, causa con righe di codice, prova eseguita, fix applicato e test di regressione |
 
 ## 🧠 Architettura
 
@@ -57,6 +57,12 @@ GUI  →  service.DownloadService  →  engine.YtdlpBackend  →  yt-dlp
 | Varianti cookie | Catena dichiarativa con/senza cookie: se il browser nega la lettura (Chrome su Windows usa App-Bound Encryption, yt-dlp#7271) il job riprova senza cookie invece di fallire |
 | DNS Google | Spento di default: token e URL `googlevideo` sono legati alla sessione/IP dell'estrazione e un resolver diverso può provocare il 403 che voleva evitare |
 
+> Lo scope DNS copre l'intero processo durante ogni tentativo (la patch sta su
+> `socket.getaddrinfo`, non su un singolo socket): anche le chiamate di rete
+> collaterali — check FFmpeg, componenti EJS remoti — passano dal resolver
+> Google. È innocuo: tutte hanno il fallback di sistema, e il refcount tiene
+> la patch finché l'ultimo job è attivo.
+
 ### Profili disponibili
 
 | Categoria | Etichette |
@@ -71,10 +77,11 @@ GUI  →  service.DownloadService  →  engine.YtdlpBackend  →  yt-dlp
 
 | Costante | Default | Effetto |
 |---|---|---|
-| `APP_VERSION` | `"1.10.0"` | Unica fonte della versione (titolo della finestra, README) |
+| `APP_VERSION` | `"1.11.0"` | Unica fonte della versione (titolo della finestra, README) |
 | `DOWNLOADER_MAX_PARALLEL` | `3` | Download simultanei |
 | `DOWNLOADER_RETRIES` | `10` | Retry di yt-dlp sul singolo chunk |
 | `DOWNLOADER_RETRY_ATTEMPTS` | `3` | Riprovazioni dell'intero job (solo errori transitori) |
+| `DOWNLOADER_SOCKET_TIMEOUT` | `30.0` | Timeout socket per singola operazione di rete del motore (diventa anche il default di processo) |
 | `YOUTUBE_JS_RUNTIME` | `'auto'` | `auto`, un nome (`deno`, `node`, `bun`, `quickjs`) o `none` |
 | `YOUTUBE_JS_RUNTIME_PATH` | `''` | Percorso del runtime: eseguibile o cartella |
 | `YOUTUBE_ALLOW_REMOTE_EJS` | `True` | Consente il download dei componenti EJS mancanti |
@@ -93,6 +100,7 @@ GUI  →  service.DownloadService  →  engine.YtdlpBackend  →  yt-dlp
 | `ffmpeg_persistent/.vdai-managed` | Marker scritto dal programma dopo un download riuscito: certifica che il binario è gestito da lui e solo quello viene sostituito dal check automatico; un FFmpeg messo a mano (senza marker) non viene mai sovrascritto in silenzio |
 | `ffmpeg_settings.txt` | Percorso FFmpeg scelto dall'utente; accanto all'eseguibile nella build, nella working directory in sviluppo |
 | `user_settings.json` | Preferenze della GUI (oggi l'interruttore DNS Google); scrittura atomica `.tmp` + `os.replace` |
+| `videodownloader.log` | Log rotante del programma (1 MB × 4 file max): accanto all'exe nella build, nella root del progetto in sviluppo; attivato da `config.setup_logging()` all'avvio di `run_standalone()` |
 
 ## 🧪 Test
 
@@ -117,9 +125,10 @@ La specifica raccoglie il pacchetto, i file dati di `yt-dlp-ejs` (necessari alla
 
 ## 🐞 Bug
 
-Tutti i bug dell'audit (B1→B9) sono **risolti** e restano tracciati in [`BUGS.md`](BUGS.md)
-come storico: una voce per bug con sintomo, causa, prova eseguita, fix applicato e test di
-regressione ora presente nella suite — `pytest` non è più verde sopra un bug vivo.
+Tutti i bug dell'audit (B1→B14) sono **risolti** e restano tracciati in
+[`BUGS--RISOLTI.md`](BUGS--RISOLTI.md) come storico: una voce per bug con sintomo, causa,
+prova eseguita, fix applicato e test di regressione ora presente nella suite — `pytest`
+non è più verde sopra un bug vivo.
 
 ## 📚 Cronologia
 
