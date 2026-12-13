@@ -338,6 +338,7 @@ def _finestra_check():
     class _F:
         _notifica_esito_ffmpeg = v.YoutubeDownloaderGUI._notifica_esito_ffmpeg
         _riga_stato_ffmpeg = v.YoutubeDownloaderGUI._riga_stato_ffmpeg
+        _applica_riga_stato = v.YoutubeDownloaderGUI._applica_riga_stato
 
         def __init__(self):
             self.settaggi = []
@@ -441,10 +442,11 @@ def test_la_riga_ffmpeg_sopravvive_alletichetta_del_motore():
     «🎬 FFmpeg:» veniva sovrascritta dalla scrittura finale del motore."""
     from video_downloader import app as v
 
-    def _finestra(stato_ffmpeg):
+    def _finestra(stato_ffmpeg, stato_bootstrap=''):
         testi = []
         f = types.SimpleNamespace(
             _stato_ffmpeg=stato_ffmpeg,
+            _stato_bootstrap=stato_bootstrap,
             lbl_engine_health=types.SimpleNamespace(
                 configure=lambda **kw: testi.append(kw.get('text', ''))))
         return f, testi
@@ -455,6 +457,28 @@ def test_la_riga_ffmpeg_sopravvive_alletichetta_del_motore():
     assert testi and 'Motore YouTube' in testi[-1] and '🎬 FFmpeg:' in testi[-1]
 
     f, testi = _finestra('')          # niente riga FFmpeg: etichetta pulita
+    v.YoutubeDownloaderGUI._applica_etichetta_motore(f, '✅ pronto', '#2ecc71')
+    assert testi[-1] == '✅ pronto'
+
+
+def test_la_riga_bootstrap_sopravvive_alletichetta_del_motore():
+    """La riga «📦» del bootstrap dipendenze va ricomposta come quella FFmpeg
+    quando il check del motore arriva dopo (stessa filosofia di B12)."""
+    from video_downloader import app as v
+
+    def _finestra(stato_bootstrap):
+        testi = []
+        f = types.SimpleNamespace(
+            _stato_ffmpeg='', _stato_bootstrap=stato_bootstrap,
+            lbl_engine_health=types.SimpleNamespace(
+                configure=lambda **kw: testi.append(kw.get('text', ''))))
+        return f, testi
+
+    f, testi = _finestra('Dipendenze installate correttamente.')
+    v.YoutubeDownloaderGUI._applica_etichetta_motore(f, '✅ pronto', '#2ecc71')
+    assert '📦 Dipendenze installate' in testi[-1]
+
+    f, testi = _finestra('')          # bootstrap silenzioso: etichetta pulita
     v.YoutubeDownloaderGUI._applica_etichetta_motore(f, '✅ pronto', '#2ecc71')
     assert testi[-1] == '✅ pronto'
 

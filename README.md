@@ -1,4 +1,4 @@
-# VideoDownloaderAI v1.11.0
+# VideoDownloaderAI v1.12.0
 
 ![Piattaforma](https://img.shields.io/badge/piattaforma-Windows-blue) ![Python](https://img.shields.io/badge/Python-3.10%2B-blue) ![Licenza](https://img.shields.io/badge/licenza-MIT-green)
 
@@ -13,6 +13,12 @@ python -m video_downloader [--url URL] [--folder CARTELLA] [--start]
 
 La finestra si crea sotto una root Tk nascosta: chiudendola termina il processo. Con `--url` il video è precaricato in coda; con `--start` parte da solo. Per sviluppare: `pip install -e .[dev]` (versione e requisiti del pacchetto sono letti dagli stessi due file, quindi non c'è nulla da duplicare).
 
+## 🐍 Bootstrap: dipendenze e Python
+
+L'avvio da sorgente verifica le dipendenze **in background** (nessun blocco della finestra): ogni voce di `requirements.txt` è controllata per **importabilità e versione minima**, e se manca qualcosa parte `pip install -r requirements.txt` — esito nella riga "📦" dell'etichetta di stato (pip itself mancante viene riparato prima con `ensurepip`). Nella build `.exe` il bootstrap si salta: le dipendenze viaggiano nel bundle.
+
+Per chi non ha Python, **`avvia.bat`** (launcher della distribuzione sorgente): cerca `py -3`/`python` e, senza interprete, installa Python 3.12 con winget (fallback: installer python.org in modalità silenziosa), poi verifica le dipendenze e avvia. Il minimo dichiarato è Python 3.10 (`requires-python`).
+
 ## 🗂 Struttura del progetto
 
 | File / cartella | Descrizione |
@@ -21,6 +27,8 @@ La finestra si crea sotto una root Tk nascosta: chiudendola termina il processo.
 | `video_downloader/config.py` | Configurazione autonoma: FFmpeg (risoluzione + auto-aggiornamento), logging, preferenze utente, costanti del motore — nessun side-effect all'import |
 | `video_downloader/download/` | Core indipendente dalla GUI (`service`, `engine`, `profiles`, `errors`, `events`, `urls`) |
 | `video_downloader/google_dns.py` | Risolutore DNS RFC-1035 (8.8.8.8/8.8.4.4), patch `getaddrinfo` refcounted, cache TTL, fallback di sistema |
+| `video_downloader/bootstrap.py` | Verifica dipendenze/Python e autoinstallazione (pip + ensurepip, winget, installer python.org) |
+| `avvia.bat` | Launcher per l'avvio da sorgente: installa Python (winget) e dipendenze se mancano, poi avvia |
 | `bump_version.py` | Incremento di versione nel config e nel titolo del README |
 | `pyproject.toml` | Pacchetto del programma: versione e dipendenze sono **dinamiche** (lette da `config.APP_VERSION` e `requirements.txt`, quindi nessuna duplicazione), più la configurazione di pytest |
 | `.github/workflows/ci.yml` | CI: installa il pacchetto con `[dev]` e lancia la suite su `windows-latest` (Python 3.10, 3.12 e 3.13 — incluso il minimo dichiarato) a ogni push/PR |

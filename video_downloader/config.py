@@ -26,7 +26,7 @@ import zipfile
 # ==============================================================================
 # Mai hardcodare la versione altrove (titolo, spec, README): usare
 # config.APP_VERSION. bump_version.py aggiorna questo file e il titolo README.
-APP_VERSION = "1.11.0"
+APP_VERSION = "1.12.0"
 # ==============================================================================
 # FFmpeg (risoluzione del binario + auto-aggiornamento)
 # ==============================================================================

@@ -21,6 +21,7 @@ import threading
 import customtkinter as ctk
 from tkinter import filedialog, messagebox
 
+from video_downloader import bootstrap
 from video_downloader import config
 from video_downloader import google_dns
 from video_downloader.download import DownloadService, Job, JobState, profiles
@@ -199,6 +200,8 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
         # Esito del check FFmpeg all'avvio, ricomposto nell'etichetta del motore
         # quando arriva dopo (B12: in ordine inverso veniva sovrascritto).
         self._stato_ffmpeg = ''
+        # Idem per il bootstrap dipendenze (stessa ricomposizione).
+        self._stato_bootstrap = ''
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
         self.setup_ui()
@@ -485,11 +488,20 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
         ricomposta da `_applica_etichetta_motore` invece di sparire per
         sovrascrittura (B12)."""
         self._stato_ffmpeg = messaggio
+        self._applica_riga_stato('🎬 FFmpeg', messaggio)
 
+    def _riga_stato_bootstrap(self, messaggio):
+        """Riga di stato del bootstrap dipendenze (stessa filosofia di FFmpeg:
+        memorizzata e ricomposta se il check del motore arriva dopo)."""
+        self._stato_bootstrap = messaggio
+        self._applica_riga_stato('📦', messaggio)
+
+    def _applica_riga_stato(self, prefisso, messaggio):
+        """Aggiunge `prefisso: messaggio` all'etichetta di stato del motore."""
         def applica():
             try:
                 corrente = str(self.lbl_engine_health.cget("text"))
-                self.lbl_engine_health.configure(text=f"{corrente}\n🎬 FFmpeg: {messaggio}")
+                self.lbl_engine_health.configure(text=f"{corrente}\n{prefisso}: {messaggio}")
             except Exception:
                 pass      # finestra chiusa mentre il worker stava notificando
         self.after(0, applica)
@@ -549,13 +561,15 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
             pass  # finestra chiusa durante la verifica
 
     def _applica_etichetta_motore(self, testo, colore):
-        """Scrive l'etichetta del motore ricomponendo l'eventuale riga FFmpeg
-        gia' arrivata (B12): un `configure` secco del check motore cancellava
-        la riga "🎬 FFmpeg:" quando i due check di avvio finivano in ordine
-        inverso (FFmpeg prima, motore dopo)."""
+        """Scrive l'etichetta del motore ricomponendo le righe gia' arrivate
+        (FFmpeg, bootstrap dipendenze): un `configure` secco del check motore
+        le cancellava quando i check di avvio finivano in ordine inverso
+        (B12)."""
         try:
             if self._stato_ffmpeg:
                 testo = f"{testo}\n🎬 FFmpeg: {self._stato_ffmpeg}"
+            if self._stato_bootstrap:
+                testo = f"{testo}\n📦 {self._stato_bootstrap}"
             self.lbl_engine_health.configure(text=testo, text_color=colore)
         except Exception:
             pass      # finestra chiusa durante la verifica
@@ -578,6 +592,20 @@ class YoutubeDownloaderGUI(ctk.CTkToplevel):
 # ==============================================================================
 # APPLICAZIONE AUTONOMA — punto di ingresso proprio
 # ==============================================================================
+
+def _bootstrap_avvio(win):
+    """Verifica dipendenze all'avvio (solo da sorgente: nella build frozen
+    viaggiano nel bundle — la scelta sta in `bootstrap.controlla_avvio`).
+    In background come gli altri check di avvio: se mancano, pip install e
+    esito nella riga "📦" dell'etichetta di stato, mai un blocco della finestra."""
+    def notifica(testo):
+        try:
+            win.after(0, lambda t=testo: win._riga_stato_bootstrap(t))
+        except Exception:
+            pass      # finestra chiusa mentre il bootstrap stava notificando
+
+    bootstrap.controlla_avvio(notifica=notifica)
+
 
 def run_standalone(argv=None):
     """Avvia il downloader come applicazione autonoma (processo proprio).
@@ -610,6 +638,10 @@ def run_standalone(argv=None):
         root.destroy()        # in standalone la finestra è tutta l'app
 
     win.protocol('WM_DELETE_WINDOW', _esci)
+
+    # Bootstrap dipendenze (no-op nella build frozen): parte in background,
+    # come i check FFmpeg e motore YouTube.
+    threading.Thread(target=_bootstrap_avvio, args=(win,), daemon=True).start()
 
     if args.start and args.url:
         # Leggermente dopo il primo giro di mainloop: i check di avvio (FFmpeg,
